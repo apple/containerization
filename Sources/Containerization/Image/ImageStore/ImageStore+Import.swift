@@ -198,25 +198,14 @@ extension ImageStore {
 
         private func fetch(_ descriptor: Descriptor) async throws {
             let encoded = try descriptor.digest.validatedDigestEncoding()
-            if self.reusesStoredContent, let found = try await self.contentStore.get(digest: descriptor.digest) {
-                let destination = ingestDir.appendingPathComponent(encoded)
-                do {
-                    try FileManager.default.copyItem(at: found.path, to: destination)
-                    await progress?([
-                        // Count the size of the blob
-                        .addSize(descriptor.size),
-                        // Count the number of blobs
-                        .addItems(1),
-                    ])
-                    return
-                } catch {
-                    // A garbage collection of the content store can delete the blob after the lookup.
-                    // Then fetch it from the source like any blob the store does not have.
-                    guard !FileManager.default.fileExists(atPath: found.path.path) else {
-                        throw error
-                    }
-                    try? FileManager.default.removeItem(at: destination)
-                }
+            if self.reusesStoredContent, try await self.contentStore.copy(digest: descriptor.digest, to: ingestDir.appendingPathComponent(encoded)) {
+                await progress?([
+                    // Count the size of the blob
+                    .addSize(descriptor.size),
+                    // Count the number of blobs
+                    .addItems(1),
+                ])
+                return
             }
 
             if descriptor.size > 1.mib() {
