@@ -191,6 +191,23 @@ extension EXT4 {
             parentTreeNodePtr.pointee = parentTreeNode
         }
 
+        // Removes the entry at `path` if the entry about to be created there changes its
+        // type from directory to non-directory, or the reverse. An image layer can do
+        // this, and the new entry replaces the old one (OCI image-spec, "Changeset over
+        // existing files").
+        //
+        // - `path`: The `FilePath` of the entry about to be created.
+        // - `toDirectory`: Whether the new entry is a directory.
+        func removeIfTypeChanges(at path: FilePath, toDirectory: Bool) throws {
+            guard !path.isRoot, let nodePtr = self.tree.lookup(path: path) else {
+                return
+            }
+            let isDirectory = self.inodes[Int(nodePtr.pointee.inode) - 1].pointee.mode.isDir()
+            if isDirectory != toDirectory {
+                try self.unlink(path: path)
+            }
+        }
+
         // Deletes the file or directory at the specified path from the filesystem.
         //
         // It performs the following actions
