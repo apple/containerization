@@ -329,6 +329,14 @@ struct LinuxContainerTests {
         }
     }
 
+    /// Stopping a pod that was never created has nothing to do and succeeds,
+    /// any number of times.
+    @Test func podStopOnNeverCreatedPodIsNoOp() async throws {
+        let pod = try LinuxPod("pod-stop-never-created", vmm: UnusableVMM()) { _ in }
+        try await pod.stop()
+        try await pod.stop()
+    }
+
     /// A container's own profile carries the same rule as the pod's, and is
     /// checked when the container is added rather than when the VM boots.
     @Test func podContainerSeccompOverrideIsValidatedAtAdd() async throws {

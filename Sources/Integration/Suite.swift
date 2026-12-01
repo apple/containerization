@@ -601,6 +601,7 @@ struct IntegrationSuite: AsyncParsableCommand {
             Test("pod container hostname", testPodContainerHostname),
             Test("pod container hostname defaults to container id", testPodContainerHostnameDefaultsToContainerID),
             Test("pod stop container idempotency", testPodStopContainerIdempotency),
+            Test("pod stop idempotency", testPodStopIdempotency),
             Test("pod list containers", testPodListContainers),
             Test("pod container statistics", testPodContainerStatistics),
             Test("pod memory events OOM kill", testPodMemoryEventsOOMKill),
