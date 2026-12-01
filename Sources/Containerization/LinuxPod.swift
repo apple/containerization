@@ -1322,8 +1322,14 @@ extension LinuxPod {
     }
 
     /// Stop the pod's VM and all containers.
+    ///
+    /// Stopping a pod with nothing running (already stopped, or never
+    /// created) is a no-op. A pod in the errored state throws its error.
     public func stop() async throws {
         try await self.state.withLock { state in
+            if case .initialized = state.phase {
+                return
+            }
             let createdState = try state.phase.createdState("stop")
 
             do {
