@@ -35,6 +35,7 @@ let package = Package(
         .library(name: "ContainerizationArchive", targets: ["ContainerizationArchive"]),
         .library(name: "VminitdCore", targets: ["VminitdCore", "Cgroup", "LCShim"]),
         .library(name: "CloudHypervisor", targets: ["CloudHypervisor"]),
+        .library(name: "ContainerizationTestSupport", targets: ["ContainerizationTestSupport"]),
         .executable(name: "cctl", targets: ["cctl"]),
     ],
     dependencies: [
@@ -276,6 +277,19 @@ let package = Package(
             ]
         ),
         .target(
+            name: "ContainerizationTestSupport",
+            dependencies: [
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                "ContainerizationError",
+            ]
+        ),
+        .testTarget(
+            name: "ContainerizationTestSupportTests",
+            dependencies: ["ContainerizationTestSupport"]
+        ),
+        .target(
             name: "CShim"
         ),
         .target(
@@ -359,6 +373,7 @@ package.targets.append(
             .product(name: "NIOPosix", package: "swift-nio"),
             .product(name: "GRPCCore", package: "grpc-swift-2"),
             "Containerization",
+            "ContainerizationTestSupport",
         ],
         path: "Sources/Integration"
     )
