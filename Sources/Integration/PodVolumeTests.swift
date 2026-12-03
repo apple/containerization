@@ -20,6 +20,7 @@ import ContainerizationEXT4
 import ContainerizationError
 import ContainerizationOCI
 import ContainerizationOS
+import ContainerizationTestSupport
 import Foundation
 import Logging
 import SystemPackage

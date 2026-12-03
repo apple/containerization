@@ -25,13 +25,13 @@ import NIOPosix
 ///
 /// Serves a file-backed block device using the NBD newstyle handshake protocol.
 /// Supports both TCP and Unix domain socket transports.
-final class NBDServer: Sendable {
+public final class NBDServer: Sendable {
     private let channel: Channel
     private let socketPath: String?
     private let group: EventLoopGroup
-    let url: String
+    public let url: String
 
-    init(filePath: String, socketPath: String, logger: Logger? = nil) throws {
+    public init(filePath: String, socketPath: String, logger: Logger? = nil) throws {
         self.socketPath = socketPath
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
@@ -43,7 +43,7 @@ final class NBDServer: Sendable {
         self.url = "nbd+unix:///?socket=\(socketPath)"
     }
 
-    init(filePath: String, port: Int, logger: Logger? = nil) throws {
+    public init(filePath: String, port: Int, logger: Logger? = nil) throws {
         self.socketPath = nil
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
@@ -57,7 +57,7 @@ final class NBDServer: Sendable {
         self.url = "nbd://127.0.0.1:\(boundPort)"
     }
 
-    func stop() {
+    public func stop() {
         try? channel.close().wait()
         try? group.syncShutdownGracefully()
         if let socketPath {
