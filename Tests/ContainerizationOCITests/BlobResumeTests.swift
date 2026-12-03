@@ -33,7 +33,8 @@ private func rangeStart(_ header: String?) -> Int? {
 }
 
 /// Serves a blob on loopback, optionally honoring Range, and drops the connection
-/// halfway through the body for the first `drops` requests.
+/// halfway through the body for the first `drops` requests. `resumedLength`, if set,
+/// replaces the Content-Length of responses to Range requests.
 private final class BlobStubServer: Sendable {
     let port: Int
     private let channel: Channel
@@ -57,7 +58,7 @@ private final class BlobStubServer: Sendable {
         shared.state.withLock { $0.rangeHeaders }
     }
 
-    static func start(blob: [UInt8], drops: Int, honorRange: Bool) async throws -> BlobStubServer {
+    static func start(blob: [UInt8], drops: Int, honorRange: Bool, resumedLength: String? = nil) async throws -> BlobStubServer {
         let shared = Shared(State(drops: drops))
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let bootstrap = ServerBootstrap(group: group)
@@ -66,7 +67,7 @@ private final class BlobStubServer: Sendable {
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.configureHTTPServerPipeline(withPipeliningAssistance: false)
-                    try channel.pipeline.syncOperations.addHandler(Handler(blob: blob, honorRange: honorRange, shared: shared))
+                    try channel.pipeline.syncOperations.addHandler(Handler(blob: blob, honorRange: honorRange, resumedLength: resumedLength, shared: shared))
                 }
             }
 
@@ -101,12 +102,14 @@ private final class BlobStubServer: Sendable {
 
         private let blob: [UInt8]
         private let honorRange: Bool
+        private let resumedLength: String?
         private let shared: Shared
         private var range: String?
 
-        init(blob: [UInt8], honorRange: Bool, shared: Shared) {
+        init(blob: [UInt8], honorRange: Bool, resumedLength: String?, shared: Shared) {
             self.blob = blob
             self.honorRange = honorRange
+            self.resumedLength = resumedLength
             self.shared = shared
         }
 
@@ -139,7 +142,7 @@ private final class BlobStubServer: Sendable {
                 status = .partialContent
                 headers.add(name: "Content-Range", value: "bytes \(offset)-\(blob.count - 1)/\(blob.count)")
             }
-            headers.add(name: "Content-Length", value: "\(blob.count - start)")
+            headers.add(name: "Content-Length", value: (start > 0 ? resumedLength : nil) ?? "\(blob.count - start)")
 
             let head = HTTPResponseHead(version: .http1_1, status: status, headers: headers)
             context.write(wrapOutboundOut(.head(head)), promise: nil)
@@ -214,13 +217,39 @@ struct BlobResumeTests {
         #expect(result.ranges.dropFirst().allSatisfy(isResume))
     }
 
-    @Test func restartsWhenRegistryIgnoresRange() async throws {
-        let result = try await fetch(drops: 1, honorRange: false)
-        #expect(result.digest.digestString == Self.descriptor.digest)
-        #expect(result.data == Data(Self.blob))
+    /// Runs a fetch that should fail and returns its error and the Range headers the server saw.
+    private func fetchFailing(drops: Int, honorRange: Bool, resumedLength: String? = nil) async throws -> (error: (any Error)?, ranges: [String?]) {
+        let server = try await BlobStubServer.start(blob: Self.blob, drops: drops, honorRange: honorRange, resumedLength: resumedLength)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+        }
+        let client = RegistryClient(host: "127.0.0.1", scheme: "http", port: server.port, retryOptions: Self.retryOptions)
+        let error = await #expect(throws: (any Error).self) {
+            _ = try await client.fetchBlob(name: "test/image", descriptor: Self.descriptor, into: file, progress: nil)
+        }
+        let ranges = server.rangeHeaders
+        try await server.shutdown()
+        return (error, ranges)
+    }
+
+    @Test func failsWhenRegistryIgnoresRange() async throws {
+        let result = try await fetchFailing(drops: 1, honorRange: false)
+        #expect(result.error is ContainerizationError)
         try #require(result.ranges.count == 2)
         #expect(result.ranges[0] == nil)
         #expect(isResume(result.ranges[1]))
+    }
+
+    @Test func stopsAfterMaxRetries() async throws {
+        let result = try await fetchFailing(drops: .max, honorRange: true)
+        #expect(result.ranges.count == Self.retryOptions.maxRetries + 1)
+    }
+
+    @Test func rejectsOverflowingLengthOnResume() async throws {
+        let result = try await fetchFailing(drops: 1, honorRange: true, resumedLength: "\(Int64.max)")
+        #expect(result.error is ContainerizationError)
+        #expect(result.ranges.count == 2)
     }
 
     @Test func failsWithoutRetryOptions() async throws {

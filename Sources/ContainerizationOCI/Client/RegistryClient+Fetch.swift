@@ -148,19 +148,15 @@ extension RegistryClient {
         descriptor: Descriptor,
         closure: (Int64, HTTPClientResponse.Body) async throws -> Void
     ) async throws {
-        try await self.fetchBlob(name: name, descriptor: descriptor, offset: 0) { (expectedBytes, _, body) in
-            try await closure(expectedBytes, body)
-        }
+        try await self.fetchBlob(name: name, descriptor: descriptor, offset: 0, closure: closure)
     }
 
     /// Fetch a blob from remote registry, requesting bytes from `offset` onward.
-    /// The closure receives the body's length and the blob offset it starts at,
-    /// which is 0 if the registry ignored the range.
     func fetchBlob(
         name: String,
         descriptor: Descriptor,
         offset: Int64,
-        closure: (_ length: Int64, _ bodyOffset: Int64, HTTPClientResponse.Body) async throws -> Void
+        closure: (Int64, HTTPClientResponse.Body) async throws -> Void
     ) async throws {
         var components = base
         components.path = "/v2/\(name)/blobs/\(descriptor.digest)"
@@ -178,10 +174,11 @@ extension RegistryClient {
         }
 
         try await request(components: components, headers: headers) { response in
-            let bodyOffset: Int64
             switch response.status {
+            case .ok where offset == 0:
+                break
             case .ok:
-                bodyOffset = 0
+                throw ContainerizationError(.unsupported, message: "registry ignored the Range request for \(descriptor.digest)")
             case .partialContent where offset > 0:
                 let contentRange = response.headers.first(name: "Content-Range")
                 guard let contentRange, contentRange.hasPrefix("bytes \(offset)-") else {
@@ -190,7 +187,6 @@ extension RegistryClient {
                         message: "unexpected Content-Range \(contentRange ?? "none") for \(descriptor.digest)"
                     )
                 }
-                bodyOffset = offset
             default:
                 let url = components.url?.absoluteString ?? "unknown"
                 let reason = await ErrorResponse.fromResponseBody(response.body)?.jsonString
@@ -202,14 +198,15 @@ extension RegistryClient {
                 throw ContainerizationError(.invalidArgument, message: "missing required header Content-Length")
             }
 
-            guard bodyOffset + expectedBytes <= descriptor.size else {
+            let remaining = descriptor.size - offset
+            guard expectedBytes == remaining else {
                 throw ContainerizationError(
                     .invalidArgument,
-                    message: "declared range end \(bodyOffset + expectedBytes) exceeds descriptor size \(descriptor.size) for \(descriptor.digest)"
+                    message: "declared blob length \(expectedBytes) does not match the \(remaining) remaining bytes of \(descriptor.digest)"
                 )
             }
 
-            try await closure(expectedBytes, bodyOffset, response.body)
+            try await closure(expectedBytes, response.body)
         }
     }
 
@@ -223,23 +220,12 @@ extension RegistryClient {
         var received: Int64 = 0
         var retryCount = 0
         while true {
-            let receivedBeforeAttempt = received
             var closureFailed = false
             var bodyStarted = false
             do {
-                try await self.fetchBlob(name: name, descriptor: descriptor, offset: received) { (_, bodyOffset, body) in
+                try await self.fetchBlob(name: name, descriptor: descriptor, offset: received) { (_, body) in
                     bodyStarted = true
-                    // Bytes of this body that were already consumed by an earlier attempt.
-                    var skip = received - bodyOffset
-                    for try await var buf in body {
-                        if skip > 0 {
-                            let dropped = min(skip, Int64(buf.readableBytes))
-                            buf.moveReaderIndex(forwardBy: Int(dropped))
-                            skip -= dropped
-                            if buf.readableBytes == 0 {
-                                continue
-                            }
-                        }
+                    for try await buf in body {
                         try Self.validateReceivedSize(received + Int64(buf.readableBytes), descriptor)
                         do {
                             try await closure(buf)
@@ -264,10 +250,6 @@ extension RegistryClient {
                 // The whole blob arrived; the connection dropped after the last byte.
                 if received == descriptor.size {
                     return received
-                }
-                // Only count consecutive attempts that made no progress.
-                if received > receivedBeforeAttempt {
-                    retryCount = 0
                 }
                 guard let retryOptions = self.retryOptions, retryCount < retryOptions.maxRetries else {
                     throw error
