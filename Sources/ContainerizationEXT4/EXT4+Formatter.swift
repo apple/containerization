@@ -161,6 +161,10 @@ extension EXT4 {
             if targetInode.mode.isDir() {
                 throw Error.cannotCreateHardlinksToDirTarget(link)
             }
+            // The link count is 16 bits wide and a layer can contain any number of links to one file.
+            guard targetInode.linksCount < EXT4.MaxLinks else {
+                throw Error.maximumLinksExceeded(target)
+            }
             targetInode.linksCount += 1
             targetInodePtr.pointee = targetInode
             let parentPath: FilePath = link.dir
