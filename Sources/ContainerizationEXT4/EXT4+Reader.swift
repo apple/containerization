@@ -53,13 +53,26 @@ extension EXT4 {
             try handle.seek(toOffset: EXT4.SuperBlockOffset)
 
             let superBlockSize = MemoryLayout<EXT4.SuperBlock>.size
-            guard let data = try? self.handle.read(upToCount: superBlockSize) else {
+            // A truncated image can return fewer bytes than requested. `loadLittleEndian` doesn't check the length.
+            guard let data = try? self.handle.read(upToCount: superBlockSize), data.count == superBlockSize else {
                 throw EXT4.Error.couldNotReadSuperBlock(blockDevice.description, EXT4.SuperBlockOffset, superBlockSize)
             }
             let sb = data.withUnsafeBytes { ptr in
                 ptr.loadLittleEndian(as: EXT4.SuperBlock.self)
             }
             guard sb.magic == EXT4.SuperBlockMagic else {
+                throw EXT4.Error.invalidSuperBlock
+            }
+            // The image is written by the guest, so it is untrusted. `readInode` divides by this value.
+            guard sb.inodesPerGroup != 0 else {
+                throw EXT4.Error.invalidSuperBlock
+            }
+            // The block size is `1024 << logBlockSize`, and ext4 allows at most 64 KiB. The inode size must be a power of
+            // two between 128 bytes and one block.
+            guard sb.logBlockSize <= 6 else {
+                throw EXT4.Error.invalidSuperBlock
+            }
+            guard sb.inodeSize >= 128, sb.inodeSize.nonzeroBitCount == 1, UInt32(sb.inodeSize) <= sb.blockSize else {
                 throw EXT4.Error.invalidSuperBlock
             }
             self._superBlock = sb
@@ -120,7 +133,9 @@ extension EXT4 {
             let bs = self.blockSize
             let offset = bs + UInt64(number) * UInt64(self.groupDescriptorSize)
             try self.handle.seek(toOffset: offset)
-            guard let data = try? self.handle.read(upToCount: MemoryLayout<EXT4.GroupDescriptor>.size) else {
+            guard let data = try? self.handle.read(upToCount: MemoryLayout<EXT4.GroupDescriptor>.size),
+                data.count == MemoryLayout<EXT4.GroupDescriptor>.size
+            else {
                 throw EXT4.Error.couldNotReadGroup(number)
             }
             let gd = data.withUnsafeBytes { ptr in
@@ -138,7 +153,9 @@ extension EXT4 {
 
             let inodeOffset: UInt64 = inodeTableStart + numberInGroup * UInt64(_superBlock.inodeSize)
             try self.handle.seek(toOffset: inodeOffset)
-            guard let inodeData = try self.handle.read(upToCount: MemoryLayout<EXT4.Inode>.size) else {
+            guard let inodeData = try self.handle.read(upToCount: MemoryLayout<EXT4.Inode>.size),
+                inodeData.count == MemoryLayout<EXT4.Inode>.size
+            else {
                 throw EXT4.Error.couldNotReadInode(number)
             }
             let inode = inodeData.withUnsafeBytes { ptr in
@@ -206,6 +223,17 @@ extension EXT4 {
             }
         }
 
+        /// Returns the block range of an extent leaf, or throws if the range doesn't fit in a block number.
+        ///
+        /// The leaf comes from an image written by the guest, so its start and length are untrusted.
+        private static func extent(of leaf: ExtentLeaf) throws -> (start: UInt32, end: UInt32) {
+            let (end, overflow) = leaf.startLow.addingReportingOverflow(UInt32(leaf.length))
+            guard !overflow else {
+                throw Error.invalidExtents
+            }
+            return (leaf.startLow, end)
+        }
+
         func getExtents(inode: InodeNumber) throws -> [(start: UInt32, end: UInt32)]? {
             let inode = try self.getInode(number: inode)
             let inodeBlock = Data(tupleToArray(inode.block))
@@ -231,7 +259,7 @@ extension EXT4 {
                     let leaf = inodeBlock.subdata(in: offset..<offset + extentLeafSize).withUnsafeBytes {
                         $0.loadLittleEndian(as: ExtentLeaf.self)
                     }
-                    extents.append((leaf.startLow, leaf.startLow + UInt32(leaf.length)))
+                    extents.append(try Self.extent(of: leaf))
                     offset += extentLeafSize
                 }
             case 1:
@@ -261,7 +289,7 @@ extension EXT4 {
                         let leaf = block.subdata(in: blockOffset..<blockOffset + extentLeafSize).withUnsafeBytes {
                             $0.loadLittleEndian(as: ExtentLeaf.self)
                         }
-                        extents.append((leaf.startLow, leaf.startLow + UInt32(leaf.length)))
+                        extents.append(try Self.extent(of: leaf))
                         blockOffset += extentLeafSize
                     }
                     offset += extentIndexSize
