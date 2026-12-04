@@ -131,11 +131,13 @@ extension EXT4.Formatter {
                 access: entry.contentAccessDate, modification: entry.modificationDate, creation: entry.creationDate)
             switch entry.fileType {
             case .directory:
+                try self.removeIfTypeChanges(at: path, toDirectory: true)
                 try self.create(
                     path: path, mode: EXT4.Inode.Mode(.S_IFDIR, UInt16(entry.permissions)), ts: ts, uid: entry.owner,
                     gid: entry.group,
                     xattrs: entry.xattrs)
             case .regular:
+                try self.removeIfTypeChanges(at: path, toDirectory: false)
                 try self.create(
                     path: path, mode: EXT4.Inode.Mode(.S_IFREG, UInt16(entry.permissions)), ts: ts, buf: streamReader,
                     uid: entry.owner,
