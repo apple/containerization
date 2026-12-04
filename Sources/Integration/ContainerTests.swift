@@ -677,6 +677,7 @@ extension IntegrationSuite {
             throw IntegrationError.assert(msg: "process status \(status) != 0")
         }
     }
+    #endif
 
     func testContainerManagerCreate() async throws {
         let id = "test-container-manager"
@@ -938,8 +939,6 @@ extension IntegrationSuite {
         }
         return "inode=\(inode) modified=\(modified.timeIntervalSince1970) size=\(size)"
     }
-
-    #endif
 
     func testContainerStatistics() async throws {
         let id = "test-container-statistics"
