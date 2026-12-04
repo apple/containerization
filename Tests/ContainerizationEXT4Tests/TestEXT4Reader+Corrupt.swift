@@ -55,6 +55,11 @@ struct EXT4ReaderCorruptImageTests {
         le(EXT4.ExtentHeaderMagic) + le(entries) + le(UInt16(4)) + le(depth) + le(UInt32(0))
     }
 
+    /// An extent leaf that starts at `start` and is `length` blocks long.
+    private func extentLeaf(start: UInt32, length: UInt16) -> [UInt8] {
+        le(UInt32(0)) + le(length) + le(UInt16(0)) + le(start)
+    }
+
     /// An extent index that points at `leafBlock`.
     private func extentIndex(leafBlock: UInt32) -> [UInt8] {
         le(UInt32(0)) + le(leafBlock) + le(UInt16(0)) + le(UInt16(0))
@@ -77,6 +82,196 @@ struct EXT4ReaderCorruptImageTests {
         let (rootNumber, _) = try reader.stat(FilePath("/"))
         let extents = try #require(try reader.getExtents(inode: rootNumber))
         return UInt64(try #require(extents.first).start) * reader.blockSize
+    }
+
+    @Test
+    func rejectsZeroInodesPerGroup() throws {
+        let url = try makeImage()
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let field = try #require(MemoryLayout<EXT4.SuperBlock>.offset(of: \.inodesPerGroup))
+        try patch(url, at: EXT4.SuperBlockOffset + UInt64(field), with: [0, 0, 0, 0])
+
+        #expect(throws: EXT4.Error.invalidSuperBlock) {
+            _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        }
+    }
+
+    @Test
+    func rejectsExtentThatOverflowsBlockNumber() throws {
+        let url = try makeImage()
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let (inodeOffset, _, _) = try locateHello(in: url)
+        let field = try #require(MemoryLayout<EXT4.Inode>.offset(of: \.block))
+        let extents = extentHeader(entries: 1, depth: 0) + extentLeaf(start: UInt32.max - 15, length: 100)
+        try patch(url, at: inodeOffset + UInt64(field), with: extents)
+
+        #expect(throws: EXT4.Error.invalidExtents) {
+            _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        }
+    }
+
+    @Test
+    func rejectsIndexedExtentThatOverflowsBlockNumber() throws {
+        let url = try makeImage()
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let (inodeOffset, dataBlock, blockSize) = try locateHello(in: url)
+        let field = try #require(MemoryLayout<EXT4.Inode>.offset(of: \.block))
+        let index = le(UInt32(0)) + le(dataBlock) + le(UInt16(0)) + le(UInt16(0))
+        try patch(url, at: inodeOffset + UInt64(field), with: extentHeader(entries: 1, depth: 1) + index)
+        let leaf = extentHeader(entries: 1, depth: 0) + extentLeaf(start: UInt32.max - 15, length: 100)
+        try patch(url, at: UInt64(dataBlock) * blockSize, with: leaf)
+
+        #expect(throws: EXT4.Error.invalidExtents) {
+            _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        }
+    }
+
+    @Test
+    func exportRejectsSizeThatDoesNotFitInt64() throws {
+        let url = try makeImage()
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent("ext4-corrupt-\(UUID().uuidString).tar")
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: archive)
+        }
+
+        let (inodeOffset, _, _) = try locateHello(in: url)
+        let field = try #require(MemoryLayout<EXT4.Inode>.offset(of: \.sizeHigh))
+        try patch(url, at: inodeOffset + UInt64(field), with: le(UInt32(0x8000_0000)))
+
+        let reader = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        #expect(throws: EXT4.Error.couldNotReadInode(try reader.stat(FilePath("/hello")).inodeNumber)) {
+            try reader.export(archive: FilePath(archive.path))
+        }
+    }
+
+    // MARK: - Reproductions for crashes not covered by the earlier tests
+
+    /// Returns the file offset of the first block of the root directory, and the offset of the directory entry named `name` in it.
+    private func rootDirectoryEntry(in url: URL, named name: String) throws -> (block: UInt64, entry: UInt64) {
+        let reader = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        let (rootNumber, _) = try reader.stat(FilePath("/"))
+        let extents = try #require(try reader.getExtents(inode: rootNumber))
+        let block = UInt64(try #require(extents.first).start) * reader.blockSize
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: block)
+        let data = try #require(try handle.read(upToCount: Int(reader.blockSize)))
+        var offset = 0
+        while offset + 8 <= data.count {
+            let recordLength = Int(data[offset + 4]) | Int(data[offset + 5]) << 8
+            let nameLength = Int(data[offset + 6])
+            if recordLength < 8 { break }
+            if String(decoding: data[(offset + 8)..<(offset + 8 + nameLength)], as: UTF8.self) == name {
+                return (block, block + UInt64(offset))
+            }
+            offset += recordLength
+        }
+        throw EXT4.Error.notFound(name)
+    }
+
+    private func exportArchive() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("ext4-corrupt-\(UUID().uuidString).tar")
+    }
+
+    @Test
+    func exportHandlesDirectoryEntryThatPointsAtTheRoot() throws {
+        let url = try makeImage()
+        let archive = exportArchive()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: archive)
+        }
+
+        let (_, entry) = try rootDirectoryEntry(in: url, named: "hello")
+        try patch(url, at: entry, with: le(UInt32(EXT4.RootInode)))
+
+        // Either result is acceptable. It must return, and must not trap.
+        _ = try? EXT4.EXT4Reader(blockDevice: FilePath(url.path)).export(archive: FilePath(archive.path))
+    }
+
+    @Test
+    func rejectsInodeSizeThatIsNotAPowerOfTwo() throws {
+        let url = try makeImage()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bs = try EXT4.EXT4Reader(blockDevice: FilePath(url.path)).blockSize
+        let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as! UInt64
+        let field = try #require(MemoryLayout<EXT4.SuperBlock>.offset(of: \.inodeSize))
+        // inodeSize = blockSize - 100
+        try patch(url, at: EXT4.SuperBlockOffset + UInt64(field), with: le(UInt16(bs - 100)))
+        // group 0 inodeTableLow -> last block, so the root inode read would return only 100 bytes
+        try patch(url, at: bs + 8, with: le(UInt32(size / bs - 1)))
+
+        #expect(throws: EXT4.Error.invalidSuperBlock) {
+            _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        }
+    }
+
+    @Test
+    func rejectsOversizedLogBlockSize() throws {
+        let url = try makeImage()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let field = try #require(MemoryLayout<EXT4.SuperBlock>.offset(of: \.logBlockSize))
+        try patch(url, at: EXT4.SuperBlockOffset + UInt64(field), with: le(UInt32(32)))
+
+        #expect(throws: EXT4.Error.invalidSuperBlock) {
+            _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        }
+    }
+
+    @Test
+    func shortInodeReadThrows() throws {
+        let url = try makeImage()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bs = try EXT4.EXT4Reader(blockDevice: FilePath(url.path)).blockSize
+        let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as! UInt64
+        let field = try #require(MemoryLayout<EXT4.SuperBlock>.offset(of: \.inodeSize))
+        // A valid inode size, with the inode table in the last block.
+        try patch(url, at: EXT4.SuperBlockOffset + UInt64(field), with: le(UInt16(128)))
+        let lastBlock = size / bs - 1
+        try patch(url, at: bs + 8, with: le(UInt32(lastBlock)))
+        // The root inode is the second entry, so it starts 128 bytes into the table. Cut the image 100 bytes into it.
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: lastBlock * bs + 128 + 100)
+
+        #expect(throws: EXT4.Error.couldNotReadInode(EXT4.RootInode)) {
+            _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        }
+    }
+
+    @Test
+    func shortGroupDescriptorReadThrows() throws {
+        let url = try makeImage()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bs = try EXT4.EXT4Reader(blockDevice: FilePath(url.path)).blockSize
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        // Keep the superblock, and cut the image 10 bytes into the group descriptor table.
+        try handle.truncate(atOffset: bs + 10)
+
+        #expect(throws: EXT4.Error.couldNotReadGroup(0)) {
+            _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        }
+    }
+
+    @Test
+    func shortSuperBlockReadThrows() throws {
+        let url = try makeImage()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: EXT4.SuperBlockOffset + 100)
+
+        #expect {
+            _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        } throws: { error in
+            if case EXT4.Error.couldNotReadSuperBlock = error { return true }
+            return false
+        }
     }
 
     @Test

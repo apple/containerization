@@ -69,7 +69,12 @@ extension EXT4.EXT4Reader {
 
             let pathStr = path.description
             entry.path = pathStr
-            entry.size = Int64(size)
+            // The size comes from the image, which the guest writes. Reject one that doesn't fit, so the
+            // `Int(size)` conversions below can't trap either.
+            guard let entrySize = Int64(exactly: size) else {
+                throw EXT4.Error.couldNotReadInode(item.inode)
+            }
+            entry.size = entrySize
             entry.group = gid_t(inode.gidHigh) << 16 | gid_t(inode.gid)
             entry.owner = uid_t(inode.uidHigh) << 16 | uid_t(inode.uid)
             entry.creationDate = Date(fsTimestamp: UInt64(inode.crtimeExtra) << 32 | UInt64(inode.crtime))
