@@ -43,7 +43,7 @@ extension EXT4 {
         }
 
         var sizeEntry: UInt32 {
-            UInt32((name.count + 3) & ~3 + 16)  // 16 bytes are needed to store other metadata for the xattr entry
+            UInt32((name.utf8.count + 3) & ~3 + 16)  // 16 bytes are needed to store other metadata for the xattr entry
         }
 
         var size: UInt32 {
@@ -180,10 +180,12 @@ extension EXT4 {
                 if $0.index != $1.index {
                     return $0.index < $1.index
                 }
-                if $0.name.count != $1.name.count {
-                    return $0.name.count < $1.name.count
+                // The format orders entries by the length of the name in bytes, then by the bytes.
+                let (lhs, rhs) = ($0.name.utf8, $1.name.utf8)
+                if lhs.count != rhs.count {
+                    return lhs.count < rhs.count
                 }
-                return $0.name < $1.name
+                return lhs.lexicographicallyPrecedes(rhs)
             })
             try Self.write(buffer: &buffer, attrs: attributes, start: UInt16(idx), delta: UInt16(idx), inline: false)
         }
@@ -208,13 +210,13 @@ extension EXT4 {
                 guard end - front >= 4 else {
                     throw Error.malformedXattrBuffer
                 }
-                guard attribute.name.count > 0 && attribute.name.count <= UInt8.max else {
+                guard attribute.name.utf8.count > 0 && attribute.name.utf8.count <= UInt8.max else {
                     throw Error.invalidXAttr(attribute.name)
                 }
                 var out: [UInt8] = []
                 let v = attribute.sizeValue
                 offset -= UInt16(v)
-                out.append(UInt8(attribute.name.count))
+                out.append(UInt8(attribute.name.utf8.count))
                 out.append(attribute.index)
                 withUnsafeLittleEndianBytes(
                     of: UInt16(offset),
@@ -243,12 +245,17 @@ extension EXT4 {
                 while out.count < Int(attribute.sizeEntry) {  // ensure that xattr entry size is a multiple of 4
                     out.append(0)
                 }
+                // The entry grows down from the front of the buffer and the value up from the end, so they must not meet.
+                let valueStart = end - Int(attribute.sizeValue)
+                guard front + out.count <= valueStart else {
+                    throw Error.malformedXattrBuffer
+                }
                 for (i, byte) in out.enumerated() {
                     buffer[front + i] = byte
                 }
                 front += out.count
 
-                end -= Int(attribute.sizeValue)
+                end = valueStart
                 for (i, byte) in attribute.value.enumerated() {
                     buffer[end + i] = byte
                 }
