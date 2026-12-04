@@ -56,8 +56,8 @@ extension EXT4 {
 
         var hash: UInt32 {
             var hash: UInt32 = 0
-            for char in name {
-                hash = (hash << 5) ^ (hash >> 27) ^ UInt32(char.asciiValue!)
+            for byte in name.utf8 {
+                hash = (hash << 5) ^ (hash >> 27) ^ UInt32(byte)
             }
             var i = 0
             while i + 3 < value.count {
