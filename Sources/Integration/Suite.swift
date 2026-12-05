@@ -509,6 +509,13 @@ struct IntegrationSuite: AsyncParsableCommand {
             Test("multiple execs without delete", testMultipleExecsWithoutDelete),
             Test("sequential execs reuse stdio ports", testSequentialExecsReuseStdioPorts),
 
+            // ContainerManager (VZ on macOS, cloud-hypervisor on Linux)
+            Test("container stop idempotency", testContainerStopIdempotency),
+            Test("container manager", testContainerManagerCreate),
+            Test("container manager snapshot", testContainerManagerCreateFromSnapshot),
+            Test("container reuse", testContainerReuse),
+            Test("container /dev/console", testContainerDevConsole),
+
             // Capabilities
             Test("container capabilities sys admin", testCapabilitiesSysAdmin),
             Test("container capabilities net admin", testCapabilitiesNetAdmin),
@@ -601,6 +608,7 @@ struct IntegrationSuite: AsyncParsableCommand {
             Test("pod container hostname", testPodContainerHostname),
             Test("pod container hostname defaults to container id", testPodContainerHostnameDefaultsToContainerID),
             Test("pod stop container idempotency", testPodStopContainerIdempotency),
+            Test("pod stop idempotency", testPodStopIdempotency),
             Test("pod list containers", testPodListContainers),
             Test("pod container statistics", testPodContainerStatistics),
             Test("pod memory events OOM kill", testPodMemoryEventsOOMKill),
@@ -643,6 +651,16 @@ struct IntegrationSuite: AsyncParsableCommand {
             Test("container mount sort by depth", testMountsSortedByDepth),
             Test("pod single file mount", testPodSingleFileMount),
 
+            // Root-of-VM processes
+            Test("pod root process capabilities", testPodRootProcessCapabilities),
+            Test("pod root process namespaces", testPodRootProcessNamespaces),
+            Test("pod root process DNS", testPodRootProcessDNS),
+            Test("pod root process cgroup", testPodRootProcessCgroup),
+            Test("pod root process rejects invalid", testPodRootProcessRejectsInvalid),
+            Test("pod virtiofs volume read-only", testPodVirtiofsVolumeReadOnly),
+            Test("pod virtiofs volume writable", testPodVirtiofsVolumeWritable),
+            Test("pod virtiofs volume exec", testPodVirtiofsVolumeExec),
+
             // runc-backed runtime (skipped unless `make fetch-runc` was run)
             Test("runc process true", testRuncProcessTrue),
             Test("runc process false", testRuncProcessFalse),
@@ -671,12 +689,6 @@ struct IntegrationSuite: AsyncParsableCommand {
         #if os(macOS)
         let macOSOnlyTests: [Test] =
             [
-                // ContainerManager-based tests (ContainerManager is macOS-only)
-                Test("container stop idempotency", testContainerStopIdempotency),
-                Test("container manager", testContainerManagerCreate),
-                Test("container reuse", testContainerReuse),
-                Test("container /dev/console", testContainerDevConsole),
-
                 // Nested virtualization (VZ-only feature)
                 Test("nested virt", testNestedVirtualizationEnabled),
 
@@ -711,6 +723,7 @@ struct IntegrationSuite: AsyncParsableCommand {
                 Test("pod filesystem operation", testPodFilesystemOperation),
                 Test("pod shared disk image volume", testPodSharedDiskImageVolume),
                 Test("pod shared tmpfs volume", testPodSharedTmpfsVolume),
+                Test("pod attach volume duplicate name", testPodAttachVolumeDuplicateName),
 
                 // cctl --block CLI wiring
                 Test("cctl block NBD mount", testCctlBlockNBDMount),
@@ -732,6 +745,7 @@ struct IntegrationSuite: AsyncParsableCommand {
         let linuxOnlyTests: [Test] = [
             Test("pod hotplug block rootfs", testPodHotplugBlockRootfs),
             Test("pod hotplug virtiofs rootfs", testPodHotplugVirtiofsRootfs),
+            Test("pod attach tmpfs volume", testPodAttachTmpfsVolume),
         ]
         let tests: [Test] = crossPlatformTests + linuxOnlyTests
         #endif

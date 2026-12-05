@@ -20,6 +20,7 @@ import ContainerizationEXT4
 import ContainerizationError
 import ContainerizationOCI
 import ContainerizationOS
+import ContainerizationTestSupport
 import Foundation
 import Logging
 import SystemPackage
@@ -1054,6 +1055,43 @@ extension IntegrationSuite {
         }
         guard readerOut.contains("tmpfs /shared-tmpfs tmpfs") else {
             throw IntegrationError.assert(msg: "reader mount /shared-tmpfs is not backed by tmpfs: \(readerOut)")
+        }
+    }
+
+    /// Attaching a volume whose name is already declared or attached fails.
+    func testPodAttachVolumeDuplicateName() async throws {
+        let id = "test-pod-attach-volume-duplicate-name"
+        let bs = try await bootstrap(id)
+
+        let pod = try LinuxPod(id, vmm: bs.vmm, vm: VMResources(cpus: 1, memoryInBytes: 512.mib())) { config in
+            config.bootLog = bs.bootLog
+            config.volumes = [
+                .init(name: "declared", source: .tmpfs(sizeBytes: 64.mib()), format: "tmpfs")
+            ]
+        }
+
+        try await pod.addContainer("container1", rootfs: bs.rootfs) { config in
+            config.process.arguments = ["/bin/true"]
+        }
+
+        do {
+            try await pod.create()
+            try await pod.attachVolume(.init(name: "attached", source: .tmpfs(), format: "tmpfs"))
+
+            for name in ["declared", "attached"] {
+                do {
+                    try await pod.attachVolume(.init(name: name, source: .tmpfs(), format: "tmpfs"))
+                    throw IntegrationError.assert(msg: "attachVolume(\"\(name)\") succeeded for a duplicate name")
+                } catch let error as ContainerizationError {
+                    guard error.code == .invalidArgument else {
+                        throw error
+                    }
+                }
+            }
+            try await pod.stop()
+        } catch {
+            try? await pod.stop()
+            throw error
         }
     }
 
