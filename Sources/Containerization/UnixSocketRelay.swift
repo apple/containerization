@@ -179,7 +179,7 @@ extension UnixSocketRelay {
                 ])
             try await self.relay(
                 hostConn: hostConn,
-                guestFd: guestConn.fileDescriptor
+                guestConn: guestConn
             )
         } catch {
             try? guestConn.close()
@@ -210,7 +210,7 @@ extension UnixSocketRelay {
             try hostSocket.connect()
             try await self.relay(
                 hostConn: hostSocket,
-                guestFd: vsockConn.fileDescriptor
+                guestConn: vsockConn
             )
         } catch {
             try? hostSocket.close()
@@ -220,14 +220,14 @@ extension UnixSocketRelay {
 
     private func relay(
         hostConn: Socket,
-        guestFd: Int32
+        guestConn: FileHandle
     ) async throws {
         let hostFd = hostConn.fileDescriptor
 
         let relayID = UUID().uuidString
         let relay = BidirectionalRelay(
             fd1: hostFd,
-            fd2: guestFd,
+            fd2: guestConn.fileDescriptor,
             log: log
         )
 
@@ -244,6 +244,8 @@ extension UnixSocketRelay {
 
         Task {
             await relay.waitForCompletion()
+            // The descriptor relay does not retain the handle's VSOCK connection owner.
+            withExtendedLifetime(guestConn) {}
             state.withLock { $0.activeRelays[relayID] = nil }
         }
     }

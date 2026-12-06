@@ -31,6 +31,81 @@ import Musl
 #endif
 
 struct UnixSocketRelayTests {
+    #if os(macOS)
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func connectionOwnerLivesUntilRelayCompletion(dial: Bool) async throws {
+        let path = URL(filePath: "/tmp/relay-\(UUID().uuidString).sock")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let type = try UnixType(path: path.path)
+        let server = try Socket(type: type)
+        defer { try? server.close() }
+        if !dial { try server.listen() }
+
+        let vm = RelayVirtualMachine()
+        let relay = try UnixSocketRelay(
+            port: vm.listener.port,
+            socket: .init(source: path, destination: path, direction: dial ? .outOf : .into),
+            vm: vm
+        )
+        try await relay.start()
+        defer { try? relay.stop() }
+
+        var owner: RelayConnectionOwner? = RelayConnectionOwner()
+        weak let weakOwner = owner
+        let peer = try queueOwnedGuestConnection(vm: vm, owner: #require(owner), dial: dial)
+        owner = nil
+        defer { try? peer.close() }
+
+        let host: Socket
+        if dial {
+            host = try Socket(type: type)
+            try host.connect()
+        } else {
+            try await waitUntilReadable(server.fileDescriptor)
+            host = try server.accept()
+        }
+        defer { try? host.close() }
+
+        // Advance the accept loop so its current element cannot retain the first handle.
+        var nextHost: Socket?
+        var nextPeer: FileHandle?
+        defer {
+            try? nextHost?.close()
+            try? nextPeer?.close()
+        }
+        if !dial {
+            let (connection, peer) = try socketPair()
+            _ = vm.listener.yield(connection)
+            nextPeer = peer
+            try await waitUntilReadable(server.fileDescriptor)
+            nextHost = try server.accept()
+        }
+
+        let request = Data("owned connection".utf8)
+        try peer.write(contentsOf: request)
+        #expect(try await read(from: host.fileDescriptor, count: request.count) == request)
+        #expect(weakOwner != nil)
+
+        try relay.stop()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while weakOwner != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(weakOwner == nil)
+    }
+
+    private func queueOwnedGuestConnection(vm: RelayVirtualMachine, owner: RelayConnectionOwner, dial: Bool) throws -> FileHandle {
+        let (connection, peer) = try socketPair()
+        retainConnectionOwner(owner, for: connection)
+        if dial {
+            vm.dialConnection.withLock { $0 = connection }
+        } else {
+            _ = vm.listener.yield(connection)
+        }
+        return peer
+    }
+    #endif
+
     private func socketPair() throws -> (connection: FileHandle, peer: FileHandle) {
         var fds: [Int32] = [-1, -1]
         #if canImport(Glibc)
@@ -155,6 +230,8 @@ struct UnixSocketRelayTests {
         #expect(try await read(from: peer.fileDescriptor, count: request.count) == request)
     }
 }
+
+private final class RelayConnectionOwner {}
 
 private final class RelayVirtualMachine: VirtualMachineInstance {
     typealias Agent = Vminitd
