@@ -444,7 +444,7 @@ extension EXT4 {
                     inode: UInt32(self.inodes.count), inodeXattrCapacity: EXT4.InodeExtraSize, blockCapacity: blockSize)
                 try state.add(ExtendedAttribute(name: "system.data", value: []))
                 for (s, d) in xattrs {
-                    let attribute = ExtendedAttribute(name: s, value: [UInt8](d))
+                    let attribute = try ExtendedAttribute(name: s, value: [UInt8](d))
                     try state.add(attribute)
                 }
                 if !state.inlineAttributes.isEmpty {

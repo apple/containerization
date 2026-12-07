@@ -34,8 +34,8 @@ struct TestEXT4ExtendedAttributeNameSize {
     }
 
     @Test
-    func entrySizeCountsBytes() {
-        let attribute = EXT4.ExtendedAttribute(name: "user." + String(repeating: "\r\n", count: 40), value: [])
+    func entrySizeCountsBytes() throws {
+        let attribute = try EXT4.ExtendedAttribute(name: "user." + String(repeating: "\r\n", count: 40), value: [])
         // 80 bytes of name, rounded up to a multiple of four, plus the 16-byte entry header.
         #expect(attribute.sizeEntry == 96)
     }
@@ -74,7 +74,7 @@ struct TestEXT4ExtendedAttributeNameSize {
 
         var buffer = [UInt8](repeating: 0, count: 4096)
         try state.writeBlockAttributes(buffer: &buffer)
-        let names = try EXT4.FileXattrsState.read(buffer: buffer, start: 32, offset: 0).map { $0.name }
+        let names = try EXT4.FileXattrsState.read(buffer: buffer, start: 32, offset: 0).map { String(decoding: $0.name.rawValue, as: UTF8.self) }
 
         #expect(names == ["bb", "a\r\n"])
     }
