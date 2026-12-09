@@ -724,6 +724,9 @@ struct IntegrationSuite: AsyncParsableCommand {
                 Test("pod shared disk image volume", testPodSharedDiskImageVolume),
                 Test("pod shared tmpfs volume", testPodSharedTmpfsVolume),
                 Test("pod attach volume duplicate name", testPodAttachVolumeDuplicateName),
+                Test("pod volume trim", testPodVolumeTrim),
+                Test("pod volume filesystem operation unknown volume", testPodVolumeFilesystemOperationUnknownVolume),
+                Test("pod volume filesystem operation tmpfs volume", testPodVolumeFilesystemOperationTmpfsVolume),
 
                 // cctl --block CLI wiring
                 Test("cctl block NBD mount", testCctlBlockNBDMount),

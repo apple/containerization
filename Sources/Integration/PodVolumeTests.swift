@@ -971,6 +971,118 @@ extension IntegrationSuite {
     /// Attach an in-memory tmpfs pod volume shared across two containers: one
     /// writes a file and verifies the mount type/size, the other reads the file
     /// back from a different mount path to prove it is the same backing store.
+    #if os(macOS)
+    func testPodVolumeTrim() async throws {
+        let id = "test-pod-volume-trim"
+        let bs = try await bootstrap(id)
+        let diskURL = try createEXT4DiskImage(testID: id, name: "data", size: 256.mib())
+
+        let pod = try LinuxPod(id, vmm: bs.vmm, vm: VMResources(cpus: 1, memoryInBytes: 512.mib())) { config in
+            config.bootLog = bs.bootLog
+            config.volumes = [.init(name: "data", source: .diskImage(path: diskURL), format: "ext4")]
+        }
+
+        // Writes and deletes 64 MiB, then exits, so the trim below runs with no container started.
+        try await pod.addContainer("writer", rootfs: bs.rootfs) { config in
+            config.process.arguments = [
+                "/bin/sh", "-c",
+                "dd if=/dev/zero of=/data/blob bs=1M count=64 && sync && rm /data/blob && sync",
+            ]
+            config.mounts.append(.sharedMount(name: "data", destination: "/data"))
+        }
+
+        do {
+            try await pod.create()
+            try await pod.startContainer("writer")
+            let status = try await pod.waitContainer("writer")
+            guard status.exitCode == 0 else {
+                throw IntegrationError.assert(msg: "writer exited with status \(status)")
+            }
+
+            let before = try allocatedBytes(of: diskURL)
+            try await pod.filesystemOperation(volume: "data", operation: .trim)
+            let after = try allocatedBytes(of: diskURL)
+
+            guard after + 4.kib() < before else {
+                throw IntegrationError.assert(
+                    msg: "expected trim to free the deleted 64 MiB, allocated bytes went from \(before) to \(after)")
+            }
+
+            try await pod.stop()
+        } catch {
+            try? await pod.stop()
+            throw error
+        }
+    }
+
+    /// Bytes allocated on the host for the file at `url`.
+    private func allocatedBytes(of url: URL) throws -> UInt64 {
+        var st = stat()
+        guard stat(url.absolutePath(), &st) == 0 else {
+            throw IntegrationError.assert(msg: "stat \(url.absolutePath()) failed: errno \(errno)")
+        }
+        return UInt64(st.st_blocks) * 512
+    }
+    #endif
+
+    func testPodVolumeFilesystemOperationUnknownVolume() async throws {
+        let id = "test-pod-volume-fsop-unknown"
+        let bs = try await bootstrap(id)
+
+        let pod = try LinuxPod(id, vmm: bs.vmm, vm: VMResources(cpus: 1, memoryInBytes: 512.mib())) { config in
+            config.bootLog = bs.bootLog
+        }
+        try await pod.addContainer("container1", rootfs: bs.rootfs) { config in
+            config.process.arguments = ["/bin/sleep", "1000"]
+        }
+
+        do {
+            try await pod.create()
+            do {
+                try await pod.filesystemOperation(volume: "missing", operation: .trim)
+                throw IntegrationError.assert(msg: "expected filesystemOperation to fail for an unknown volume")
+            } catch let error as ContainerizationError {
+                guard error.code == .notFound else {
+                    throw IntegrationError.assert(msg: "expected notFound error, got: \(error)")
+                }
+            }
+            try await pod.stop()
+        } catch {
+            try? await pod.stop()
+            throw error
+        }
+    }
+
+    func testPodVolumeFilesystemOperationTmpfsVolume() async throws {
+        let id = "test-pod-volume-fsop-tmpfs"
+        let bs = try await bootstrap(id)
+
+        let pod = try LinuxPod(id, vmm: bs.vmm, vm: VMResources(cpus: 1, memoryInBytes: 512.mib())) { config in
+            config.bootLog = bs.bootLog
+            config.volumes = [.init(name: "scratch", source: .tmpfs(), format: "tmpfs")]
+        }
+        try await pod.addContainer("container1", rootfs: bs.rootfs) { config in
+            config.process.arguments = ["/bin/sleep", "1000"]
+            config.mounts.append(.sharedMount(name: "scratch", destination: "/scratch"))
+        }
+
+        do {
+            try await pod.create()
+            do {
+                try await pod.filesystemOperation(volume: "scratch", operation: .trim)
+                throw IntegrationError.assert(msg: "expected filesystemOperation to fail for a tmpfs volume")
+            } catch let error as ContainerizationError {
+                guard error.code == .unsupported else {
+                    throw IntegrationError.assert(msg: "expected unsupported error, got: \(error)")
+                }
+            }
+            try await pod.stop()
+        } catch {
+            try? await pod.stop()
+            throw error
+        }
+    }
+
     func testPodSharedTmpfsVolume() async throws {
         let id = "test-pod-shared-tmpfs-volume"
         let bs = try await bootstrap(id)
