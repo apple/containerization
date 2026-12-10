@@ -20,6 +20,13 @@ jobs:
       packages: write
       pages: write
 
+  kernel:
+    uses: ./.github/workflows/kernel-build.yml
+    with:
+      version: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
   deployDocs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
@@ -40,12 +47,19 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     name: Publish release
     timeout-minutes: 30
-    needs: containerization
+    needs: [containerization, kernel]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: read
     steps:
+      - name: Download kernels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          pattern: kernel-*
+          path: kernels
+          merge-multiple: true
+
       - name: Create release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
         with:
@@ -55,3 +69,4 @@ jobs:
           make_latest: false
           prerelease: true
           fail_on_unmatched_files: true
+          files: kernels/*

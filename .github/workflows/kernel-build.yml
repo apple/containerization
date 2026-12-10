@@ -1,0 +1,59 @@
+name: Build kernel
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Release version; the kernel release is <kernel version>-cz-<version>
+        type: string
+        required: true
+
+jobs:
+  kernel:
+    name: Build kernel (${{ matrix.arch }})
+    # kernel/image targets an arm64 host, like `make -C kernel` on a Mac.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6
+
+      - name: Build kernel
+        run: |
+          set -eu
+          ksource=$(sed -n 's/^KSOURCE ?= //p' kernel/Makefile)
+          curl -fSsL -o kernel/source.tar.xz "$ksource"
+          docker build -t kernel-build kernel/image
+          localversion="-cz-${{ inputs.version }}"
+          docker run --rm -v "$PWD/kernel:/kernel" -w /kernel \
+            -e LOCALVERSION="$localversion" -e TARGET_ARCH=${{ matrix.arch }} \
+            kernel-build ./build.sh
+          echo "RELEASE=$(basename "$ksource" .tar.xz | sed 's/^linux-//')$localversion" >> "$GITHUB_ENV"
+
+      # One archive per arch, for `container system kernel set --tar`: the
+      # image as vmlinuz (x86_64 bzImage) or vmlinux (arm64), and its config.
+      - name: Package kernel
+        run: |
+          set -eu
+          case ${{ matrix.arch }} in
+            x86_64) image=vmlinuz-x86_64 name=vmlinuz-$RELEASE ;;
+            arm64) image=vmlinux-arm64 name=vmlinux-$RELEASE ;;
+          esac
+          mkdir -p out/pkg
+          cp "kernel/$image" "out/pkg/$name"
+          cp "kernel/config-${{ matrix.arch }}" "out/pkg/config-$RELEASE"
+          (cd out/pkg && tar --zstd -cf "../kernel-$RELEASE-${{ matrix.arch }}.tar.zst" *)
+          (cd out && sha256sum "kernel-$RELEASE-${{ matrix.arch }}.tar.zst" > "kernel-$RELEASE-${{ matrix.arch }}.tar.zst.sha256")
+
+      - name: Upload kernel
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
+        with:
+          name: kernel-${{ matrix.arch }}
+          path: out/kernel-*
+          if-no-files-found: error
