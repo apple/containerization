@@ -968,10 +968,10 @@ extension IntegrationSuite {
         }
     }
 
+    #if os(macOS)
     /// Attach an in-memory tmpfs pod volume shared across two containers: one
     /// writes a file and verifies the mount type/size, the other reads the file
     /// back from a different mount path to prove it is the same backing store.
-    #if os(macOS)
     func testPodVolumeTrim() async throws {
         let id = "test-pod-volume-trim"
         let bs = try await bootstrap(id)
