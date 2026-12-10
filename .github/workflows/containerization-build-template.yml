@@ -41,12 +41,17 @@ jobs:
   # unprivileged, so build-initfs.sh uses its `mke2fs -d` fallback (no loop
   # mount / no CAP_SYS_ADMIN needed).
   buildGuest:
-    name: Build guest initfs
+    name: Build guest initfs (${{ matrix.arch }})
     if: github.repository == 'apple/containerization'
     needs: swift-version
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     container: ${{ needs.swift-version.outputs.image }}
+    strategy:
+      matrix:
+        # aarch64 boots the macOS job's VMs; x86_64 is published in the
+        # multi-arch vminit image for x86_64 hosts, so only release builds it.
+        arch: ${{ inputs.release && fromJSON('["aarch64","x86_64"]') || fromJSON('["aarch64"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6
@@ -59,13 +64,10 @@ jobs:
       - name: Install Static Linux SDK
         run: make -C vminitd linux-sdk
 
-      - name: Build vminitd (static musl, aarch64)
-        # Force aarch64 even though this runner is x86_64: the macOS buildAndTest
-        # job boots arm64 VZ VMs, so vminitd (PID 1) must be an aarch64 binary or
-        # the guest fails to exec and the integration boot hangs. The Static Linux
-        # SDK cross-targets both arches from any host (same mechanism dist-x86_64
-        # uses in reverse).
-        run: make -C vminitd MUSL_ARCH=aarch64 BUILD_CONFIGURATION=${{ inputs.release && 'release' || 'debug' }}
+      - name: Build vminitd (static musl)
+        # The Static Linux SDK cross-targets both arches from this x86_64 runner.
+        # The macOS buildAndTest job boots arm64 VZ VMs with the aarch64 build.
+        run: make -C vminitd MUSL_ARCH=${{ matrix.arch }} BUILD_CONFIGURATION=${{ inputs.release && 'release' || 'debug' }}
 
       - name: Build initfs.ext4
         run: ./scripts/build-initfs.sh --vminitd vminitd/bin/vminitd --vmexec vminitd/bin/vmexec --ext4 bin/initfs.ext4 --tar bin/init.rootfs.tar.gz
@@ -73,7 +75,7 @@ jobs:
       - name: Upload guest initfs
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
         with:
-          name: initfs
+          name: initfs-${{ matrix.arch }}
           path: |
             bin/initfs.ext4
             bin/init.rootfs.tar.gz
@@ -119,8 +121,15 @@ jobs:
       - name: Download guest initfs
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
         with:
-          name: initfs
+          name: initfs-aarch64
           path: bin
+
+      - name: Download guest initfs (x86_64)
+        if: ${{ inputs.release }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: initfs-x86_64
+          path: bin/x86_64
 
       - name: Make vminit image
         run: |
@@ -144,7 +153,11 @@ jobs:
           REGISTRY_HOST: ghcr.io
           VERSION: ${{ inputs.version }}
         run: |
-          bin/cctl images tag vminit:latest "ghcr.io/apple/containerization/vminit:${VERSION}"
+          bin/cctl rootfs create \
+            --image "ghcr.io/apple/containerization/vminit:${VERSION}" \
+            --label org.opencontainers.image.source=https://github.com/apple/containerization \
+            --platform-string linux/arm64/v8 --platform-string linux/amd64 \
+            bin/init.rootfs.tar.gz bin/x86_64/init.rootfs.tar.gz
           bin/cctl images push "ghcr.io/apple/containerization/vminit:${VERSION}"
 
       - name: Create image tar 
