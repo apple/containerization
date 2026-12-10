@@ -247,6 +247,36 @@ struct LinuxContainerTests {
         #expect(vmConfig.memoryInBytes == 2048.mib())
     }
 
+    /// The rootfs mount that `LinuxContainer.create()` hands the VMM.
+    private func attachedRootfs(options: [String], writableLayer: Containerization.Mount?) async throws -> Containerization.Mount {
+        let vmm = StubVMM()
+        let container = try LinuxContainer(
+            "rootfs-attach-test",
+            rootfs: .block(format: "ext4", source: "/dev/null", destination: "/", options: options),
+            writableLayer: writableLayer,
+            vmm: vmm
+        ) { config in
+            config.process.arguments = ["/bin/true"]
+        }
+        await #expect(throws: (any Error).self) {
+            try await container.create()
+        }
+        let mounts = try #require(vmm.capturedConfiguration?.mountsByID["rootfs-attach-test"])
+        return try #require(mounts.first)
+    }
+
+    @Test func rootfsIsAttachedReadOnlyWithAWritableLayer() async throws {
+        let writableLayer = Containerization.Mount.block(format: "ext4", source: "/dev/null", destination: "/")
+        let rootfs = try await attachedRootfs(options: [], writableLayer: writableLayer)
+        #expect(rootfs.options.contains("ro"))
+    }
+
+    @Test func rootfsIsAttachedWritableWithoutAWritableLayer() async throws {
+        // The guest writes /etc/hosts and /etc/resolv.conf into the rootfs itself
+        let rootfs = try await attachedRootfs(options: ["ro"], writableLayer: nil)
+        #expect(!rootfs.options.contains("ro"))
+    }
+
     @Test func runtimeSpecCarriesUnifiedResources() throws {
         let container = try LinuxContainer(
             "unified-test",

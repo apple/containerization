@@ -41,7 +41,8 @@ public final class LinuxContainer: Container, Sendable {
 
     /// Optional writable layer for the container. When provided, the rootfs
     /// is mounted as the lower layer of an overlayfs, with this as the upper layer.
-    /// All writes will go to this layer instead of the rootfs.
+    /// All writes will go to this layer instead of the rootfs, and the rootfs is
+    /// attached to the VM read-only.
     ///
     /// Note: The `destination` field of this mount is ignored as mounting is handled internally.
     public let writableLayer: Mount?
@@ -339,8 +340,8 @@ public final class LinuxContainer: Container, Sendable {
     ///   - rootfs: The root filesystem mount containing the container image contents.
     ///     The `destination` field is ignored as mounting is handled internally.
     ///   - writableLayer: Optional writable layer mount. When provided, an overlayfs is used with
-    ///     rootfs as the lower layer and this as the upper layer. Must be a block device.
-    ///     The `destination` field is ignored as mounting is handled internally.
+    ///     rootfs as the lower layer and this as the upper layer, and rootfs is attached read-only.
+    ///     Must be a block device. The `destination` field is ignored as mounting is handled internally.
     ///   - vmm: The virtual machine manager that will handle launching the VM for the container.
     ///   - vm: The size of the VM the container runs in.
     ///   - logger: Optional logger for container operations.
@@ -374,8 +375,8 @@ public final class LinuxContainer: Container, Sendable {
     ///   - rootfs: The root filesystem mount containing the container image contents.
     ///     The `destination` field is ignored as mounting is handled internally.
     ///   - writableLayer: Optional writable layer mount. When provided, an overlayfs is used with
-    ///     rootfs as the lower layer and this as the upper layer. Must be a block device.
-    ///     The `destination` field is ignored as mounting is handled internally.
+    ///     rootfs as the lower layer and this as the upper layer, and rootfs is attached read-only.
+    ///     Must be a block device. The `destination` field is ignored as mounting is handled internally.
     ///   - vmm: The virtual machine manager that will handle launching the VM for the container.
     ///   - vm: The size of the VM the container runs in.
     ///   - configuration: The container configuration specifying process, resources, networking, and other settings.
@@ -723,12 +724,9 @@ extension LinuxContainer {
             let upperPath = "/run/container/\(self.id)/upper/diff"
             let workPath = "/run/container/\(self.id)/upper/work"
 
-            // Mount the image (lower layer) as read-only.
+            // Mount the image (lower layer). create() attached it read-only.
             var lowerMount = rootfsAttachment.to
             lowerMount.destination = lowerPath
-            if !lowerMount.options.contains("ro") {
-                lowerMount.options.append("ro")
-            }
             try await agent.mount(lowerMount)
 
             // Mount the writable layer.
@@ -767,15 +765,15 @@ extension LinuxContainer {
         try await self.state.withLock { state in
             try state.validateForCreate()
 
-            // This is a bit of an annoyance, but because the type we use for the rootfs is simply
-            // the same Mount type we use for non-rootfs mounts, it's possible someone passed 'ro'
-            // in the options (which should be perfectly valid). However, the problem is when we go to
-            // setup /etc/hosts and /etc/resolv.conf, as we'd get EROFS if they did supply 'ro'.
-            // To remedy this, remove any "ro" options before passing to VZ. Having the OCI runtime
-            // remount "ro" (which is what we do later in the guest) is truthfully the right thing,
-            // but this bit here is just a tad awkward.
+            // Without a writable layer the guest writes /etc/hosts and /etc/resolv.conf into the rootfs,
+            // so any 'ro' is stripped here and the OCI runtime remounts it read-only later in the guest.
+            // With a writable layer those writes land in the upper layer, so the rootfs is attached
+            // read-only, and a rootfs shared between containers stays unmodified.
             var modifiedRootfs = self.rootfs
             modifiedRootfs.options.removeAll(where: { $0 == "ro" })
+            if self.writableLayer != nil {
+                modifiedRootfs.options.append("ro")
+            }
 
             // Prepare file mounts. This transforms single-file mounts into directory shares.
             // `mountsForRuntime()` is the single point where `config.mounts` is
