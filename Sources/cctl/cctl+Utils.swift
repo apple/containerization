@@ -166,9 +166,3 @@ extension Containerization.Mount {
         )
     }
 }
-
-extension ContainerizationOCI.Platform {
-    static var arm64: ContainerizationOCI.Platform {
-        .init(arch: "arm64", os: "linux", variant: "v8")
-    }
-}

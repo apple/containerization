@@ -255,11 +255,12 @@ struct IntegrationSuite: AsyncParsableCommand {
         let reference = "ghcr.io/linuxcontainers/alpine:3.20"
         let store = Self.imageStore
 
+        let hostPlatform = SystemPlatform.linuxHost
         let initImage = try await store.getInitImage(reference: Self.initImage)
         let initfs = try await {
             let p = Self.binPath(name: "init.block")
             do {
-                return try await initImage.initBlock(at: p, for: .linuxArm)
+                return try await initImage.initBlock(at: p, for: hostPlatform)
             } catch let err as ContainerizationError {
                 guard err.code == .exists else {
                     throw err
@@ -273,7 +274,7 @@ struct IntegrationSuite: AsyncParsableCommand {
             }
         }()
 
-        let testKernel = Kernel(path: .init(filePath: kernel), platform: .linuxArm)
+        let testKernel = Kernel(path: .init(filePath: kernel), platform: hostPlatform)
         // Intentionally NOT adding `debug` or `earlycon=pl011,...` here.
         // Both look free, but each costs real wall-clock per VM boot:
         //   * `debug` floods printk through hvc0 (which CH writes to the
@@ -286,7 +287,7 @@ struct IntegrationSuite: AsyncParsableCommand {
         //     to every VM boot before bootconsole hands over to virtio_console.
         // Re-add either as a one-shot when actively diagnosing kernel boot.
         let image = try await Self.fetchImage(reference: reference, store: store)
-        let platform = Platform(arch: "arm64", os: "linux", variant: "v8")
+        let platform = hostPlatform.ociPlatform()
 
         // Unpack to shared location with coordination to prevent concurrent unpacks
         let fsPath = Self.testDir.appending(component: image.digest)
@@ -317,12 +318,14 @@ struct IntegrationSuite: AsyncParsableCommand {
         // container on the failure path too (see RuncTests), or this unlinks
         // the clones out from under a still-running VM.
         if self.maxConcurrency == 1 {
-            let preserve = fsPath.absolutePath()
+            // Entries are direct children of testDir; compare names, as the
+            // listing may spell testDir differently (/var vs /private/var on macOS).
+            let preserve = fsPath.lastPathComponent
             if let entries = try? FileManager.default.contentsOfDirectory(
                 at: Self.testDir,
                 includingPropertiesForKeys: nil
             ) {
-                for url in entries where url.absolutePath() != preserve {
+                for url in entries where url.lastPathComponent != preserve {
                     try? FileManager.default.removeItem(at: url)
                 }
             }
