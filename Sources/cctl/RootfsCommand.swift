@@ -32,7 +32,8 @@ extension Application {
         struct Create: AsyncParsableCommand {
             static let configuration = CommandConfiguration(
                 commandName: "create",
-                abstract: "Create an init image from a prebuilt rootfs tar archive"
+                abstract: "Create an init image from prebuilt rootfs tar archives",
+                discussion: "Give one --platform-string per rootfs, in the same order, to create a multi-platform image."
             )
 
             @Option(name: .customLong("image"), help: "The name of the image to produce.")
@@ -41,24 +42,36 @@ extension Application {
             @Option(name: .customLong("label"), help: "Label to add to the image (format: key=value)")
             var labels: [String] = []
 
-            @Option(name: .long, help: "Platform of the binaries packaged into the rootfs")
-            var platformString: String = Platform.current.description
+            @Option(name: .long, help: "Platform of the binaries packaged into the rootfs (repeat for each rootfs)")
+            var platformString: [String] = []
 
             // The gzip-compressed rootfs tar archive whose contents make up the
             // image layer — e.g. produced by `scripts/build-initfs.sh --tar`,
             // which also builds the matching initfs.ext4. The rootfs layout is
             // owned by that script; this command only wraps it into an image.
-            @Argument(help: "Path to the gzip-compressed rootfs tar archive")
-            var rootfs: String
+            @Argument(help: "Path to the gzip-compressed rootfs tar archive (one per platform)")
+            var rootfs: [String]
+
+            /// The platform strings, the host's when none is given.
+            private var platforms: [String] {
+                platformString.isEmpty ? [Platform.current.description] : platformString
+            }
+
+            func validate() throws {
+                guard !rootfs.isEmpty, platforms.count == rootfs.count else {
+                    throw ValidationError("give one --platform-string per rootfs")
+                }
+            }
 
             func run() async throws {
-                let platform = try Platform(from: platformString)
+                let platforms = try platforms.map {
+                    try Platform(from: $0)
+                }
                 let parsedLabels = Application.parseKeyValuePairs(from: labels)
                 print("creating initfs image \(imageName)...")
                 _ = try await InitImage.create(
                     reference: imageName,
-                    rootfs: URL(filePath: rootfs),
-                    platform: platform,
+                    rootfs: zip(platforms, rootfs).map { (platform: $0, rootfs: URL(filePath: $1)) },
                     labels: parsedLabels,
                     imageStore: Application.imageStore,
                     contentStore: Application.contentStore
