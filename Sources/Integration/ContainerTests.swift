@@ -4445,8 +4445,11 @@ extension IntegrationSuite {
 
         let buffer = BufferWriter()
         let container = try LinuxContainer(id, rootfs: bs.rootfs, writableLayer: writableLayer, vmm: bs.vmm) { config in
-            // Write a file, then read it back to verify writes work
-            config.process.arguments = ["/bin/sh", "-c", "echo 'writable layer test' > /tmp/testfile && cat /tmp/testfile"]
+            // Write a file, then read it back to verify writes work. Then print the read-only flag of
+            // each of the VM's disks: the initfs, the rootfs, and the writable layer
+            config.process.arguments = [
+                "/bin/sh", "-c", "echo 'writable layer test' > /tmp/testfile && cat /tmp/testfile && cat /sys/block/vd*/ro",
+            ]
             config.process.stdout = buffer
             config.bootLog = bs.bootLog
         }
@@ -4465,8 +4468,13 @@ extension IntegrationSuite {
             throw IntegrationError.assert(msg: "failed to convert stdout to UTF8")
         }
 
-        guard output.trimmingCharacters(in: .whitespacesAndNewlines) == "writable layer test" else {
+        let lines = output.split(whereSeparator: \.isNewline)
+        guard lines.first == "writable layer test" else {
             throw IntegrationError.assert(msg: "unexpected output: \(output)")
+        }
+
+        guard lines.dropFirst().sorted() == ["0", "1", "1"] else {
+            throw IntegrationError.assert(msg: "expected the initfs and rootfs read-only and the writable layer writable, got: \(output)")
         }
     }
 
