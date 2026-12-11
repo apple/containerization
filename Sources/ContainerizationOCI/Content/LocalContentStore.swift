@@ -18,6 +18,7 @@
 
 import ContainerizationError
 import ContainerizationExtras
+import ContainerizationOS
 import Crypto
 import Foundation
 
@@ -120,17 +121,43 @@ public actor LocalContentStore: ContentStore {
     }
 
     /// Copies the content with `digest` to `destination`. Returns `false` if the store does not have it.
+    /// Fails if `destination` exists.
     ///
-    /// Runs under the lock that deletions take, so a deletion cannot remove the content while it is copied.
-    public func copy(digest: String, to destination: URL) async throws -> Bool {
+    /// It copies from the open file, so a deletion after the open, from any store on this path in
+    /// any process, does not affect the copy. Content that cannot be opened, for example because it
+    /// was deleted first, returns `false`, so the caller fetches it instead.
+    public nonisolated func copy(digest: String, to destination: URL) async throws -> Bool {
         let path = try ParsedDigest(parsingPathComponent: digest).path(in: self._blobPath)
-        return try await self._lock.withLock { _ in
-            guard let content = try? LocalContent(path: path) else {
-                return false
-            }
-            try FileManager.default.copyItem(at: content.path, to: destination)
+        let source = open(path.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard source >= 0 else {
+            return false
+        }
+        defer { close(source) }
+        var st = stat()
+        guard fstat(source, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        if ContentWriter.clone(source, to: destination) {
             return true
         }
+
+        let target = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
+        guard target >= 0 else {
+            throw ContainerizationError.posix("create \(destination.path)", errno)
+        }
+        let output = FileHandle(fileDescriptor: target, closeOnDealloc: true)
+        do {
+            let input = FileHandle(fileDescriptor: source, closeOnDealloc: false)
+            while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+                try output.write(contentsOf: chunk)
+            }
+            try output.close()
+        } catch {
+            try? output.close()
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        return true
     }
 
     private func deleteFiles(at paths: [URL]) async throws -> ([String], UInt64) {

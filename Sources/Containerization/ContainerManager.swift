@@ -111,11 +111,18 @@ public struct ContainerManager: Sendable {
         }
     }
 
+    private func checkRootfsSize(_ rootfsSizeInBytes: UInt64?) throws {
+        if snapshots != nil, rootfsSizeInBytes != nil {
+            throw ContainerizationError(.invalidArgument, message: "rootfsSizeInBytes cannot be set with snapshots, whose capacity sets the root filesystem's size")
+        }
+    }
+
     /// Returns a new container from the provided image reference.
     /// - Parameters:
     ///   - id: The container ID.
     ///   - reference: The image reference.
     ///   - rootfsSizeInBytes: The size of the root filesystem in bytes. Defaults to 8 GiB.
+    ///     Must be `nil` when the manager has `snapshots`, whose capacity sets the size.
     ///   - writableLayerSizeInBytes: Optional size for a separate writable layer. When provided,
     ///     the rootfs becomes read-only and an overlayfs is used with a separate writable layer of this size.
     ///   - readOnly: Whether to mount the root filesystem as read-only.
@@ -126,7 +133,7 @@ public struct ContainerManager: Sendable {
     public mutating func create(
         _ id: String,
         reference: String,
-        rootfsSizeInBytes: UInt64 = 8.gib(),
+        rootfsSizeInBytes: UInt64? = nil,
         writableLayerSizeInBytes: UInt64? = nil,
         readOnly: Bool = false,
         networking: Bool = true,
@@ -134,6 +141,7 @@ public struct ContainerManager: Sendable {
         progress: ProgressHandler? = nil,
         configuration: (inout LinuxContainer.Configuration) throws -> Void
     ) async throws -> LinuxContainer {
+        try self.checkRootfsSize(rootfsSizeInBytes)
         let image = try await imageStore.get(reference: reference, pull: true)
         return try await create(
             id,
@@ -158,7 +166,7 @@ public struct ContainerManager: Sendable {
     ///   - id: The container ID.
     ///   - image: The image.
     ///   - rootfsSizeInBytes: The size of the root filesystem in bytes. Defaults to 8 GiB.
-    ///     Ignored when the manager has `snapshots`.
+    ///     Must be `nil` when the manager has `snapshots`, whose capacity sets the size.
     ///   - writableLayerSizeInBytes: Optional size for a separate writable layer. When provided,
     ///     the rootfs becomes read-only and an overlayfs is used with a separate writable layer of this size.
     ///   - readOnly: Whether to mount the root filesystem as read-only.
@@ -169,7 +177,7 @@ public struct ContainerManager: Sendable {
     public mutating func create(
         _ id: String,
         image: Image,
-        rootfsSizeInBytes: UInt64 = 8.gib(),
+        rootfsSizeInBytes: UInt64? = nil,
         writableLayerSizeInBytes: UInt64? = nil,
         readOnly: Bool = false,
         networking: Bool = true,
@@ -177,6 +185,7 @@ public struct ContainerManager: Sendable {
         progress: ProgressHandler? = nil,
         configuration: (inout LinuxContainer.Configuration) throws -> Void
     ) async throws -> LinuxContainer {
+        try self.checkRootfsSize(rootfsSizeInBytes)
         // Unpack before the container's directory exists, so a failed or cancelled unpack
         // leaves nothing behind.
         if let snapshots {
@@ -192,7 +201,7 @@ public struct ContainerManager: Sendable {
                 rootfs = try await unpack(
                     image: image,
                     destination: path.appendingPathComponent("rootfs.ext4"),
-                    size: rootfsSizeInBytes,
+                    size: rootfsSizeInBytes ?? 8.gib(),
                     progress: progress
                 )
             }

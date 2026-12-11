@@ -168,6 +168,8 @@ struct SkipTest: Swift.Error, CustomStringConvertible {
 
 @main
 struct IntegrationSuite: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(subcommands: [ImageStoreWriter.self])
+
     static let appRoot: URL = {
         FileManager.default.urls(
             for: .applicationSupportDirectory,
@@ -513,6 +515,7 @@ struct IntegrationSuite: AsyncParsableCommand {
             Test("container stop idempotency", testContainerStopIdempotency),
             Test("container manager", testContainerManagerCreate),
             Test("container manager snapshot", testContainerManagerCreateFromSnapshot),
+            Test("image store keeps every reference from concurrent processes", testImageStoreKeepsEveryReferenceFromConcurrentProcesses),
             Test("container reuse", testContainerReuse),
             Test("container /dev/console", testContainerDevConsole),
 

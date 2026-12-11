@@ -175,7 +175,7 @@ struct SnapshotManagerTests {
         let f = try await makeFixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
 
-        let held = try Self.lock(f.lock)
+        let held = try ExternalLock.lock(f.lock)
         let snapshots = f.snapshots
         let image = f.image
         let waiter = Task { try await snapshots.unpack(image, for: Self.platform) }
@@ -186,7 +186,7 @@ struct SnapshotManagerTests {
         // Stand in for another process that finishes the snapshot while it holds the lock.
         let marker = Data("finished by another process".utf8)
         try marker.write(to: URL(fileURLWithPath: f.entry))
-        Self.unlock(held)
+        ExternalLock.unlock(held)
 
         let snapshot = try await waiter.value
         #expect(snapshot.absolutePath() == f.entry)
@@ -197,8 +197,8 @@ struct SnapshotManagerTests {
         let f = try await makeFixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
 
-        let held = try Self.lock(f.lock)
-        defer { Self.unlock(held) }
+        let held = try ExternalLock.lock(f.lock)
+        defer { ExternalLock.unlock(held) }
         let snapshots = f.snapshots
         let image = f.image
         let waiter = Task { try await snapshots.unpack(image, for: Self.platform) }
@@ -230,8 +230,8 @@ struct SnapshotManagerTests {
         #expect(!FileManager.default.fileExists(atPath: f.entry))
         #expect(try !f.names().contains { $0.hasSuffix(".tmp") })
 
-        let fd = try #require(Self.tryLock(f.lock))
-        Self.unlock(fd)
+        let fd = try #require(try ExternalLock.tryLock(f.lock))
+        ExternalLock.unlock(fd)
     }
 
     @Test func failedUnpackLeavesNoSnapshotAndReleasesTheLock() async throws {
@@ -247,8 +247,8 @@ struct SnapshotManagerTests {
         }
         #expect(try !f.names().contains { $0.hasSuffix(".ext4") || $0.hasSuffix(".tmp") })
 
-        let fd = try #require(Self.tryLock(f.lock))
-        Self.unlock(fd)
+        let fd = try #require(try ExternalLock.tryLock(f.lock))
+        ExternalLock.unlock(fd)
     }
 
     @Test func leftoverTemporaryFileIsNeverUsedAndIsRemovedByTheNextUnpack() async throws {
@@ -304,7 +304,7 @@ struct SnapshotManagerTests {
 
         try await f.snapshots.unpack(f.image, for: Self.platform)
         let result = try await f.snapshots.delete(keeping: [])
-        #expect(result.deleted == ["sha256:\(Self.key)"])
+        #expect(result.deleted == [try ParsedDigest(parsing: "sha256:\(Self.key)")])
         #expect(result.freed > 0)
         #expect(!FileManager.default.fileExists(atPath: f.entry))
     }
@@ -321,7 +321,7 @@ struct SnapshotManagerTests {
         try Data("gone".utf8).write(to: URL(fileURLWithPath: f.file("\(gone).ext4")))
 
         let result = try await f.snapshots.delete(keeping: [f.image])
-        #expect(result.deleted == ["sha256:\(gone)"])
+        #expect(result.deleted == [try ParsedDigest(parsing: "sha256:\(gone)")])
         #expect(FileManager.default.fileExists(atPath: f.entry))
         #expect(!FileManager.default.fileExists(atPath: f.file("\(gone).ext4")))
     }
@@ -333,15 +333,15 @@ struct SnapshotManagerTests {
         try await f.snapshots.unpack(f.image, for: Self.platform)
         let liveFill = f.file(".\(Self.key).\(UUID().uuidString).tmp")
         try Data("being written".utf8).write(to: URL(fileURLWithPath: liveFill))
-        let held = try Self.lock(f.lock)
+        let held = try ExternalLock.lock(f.lock)
         let skipped = try await f.snapshots.delete(keeping: [])
         #expect(skipped.deleted.isEmpty)
         #expect(FileManager.default.fileExists(atPath: f.entry))
         #expect(FileManager.default.fileExists(atPath: liveFill))
 
-        Self.unlock(held)
+        ExternalLock.unlock(held)
         let removed = try await f.snapshots.delete(keeping: [])
-        #expect(removed.deleted == ["sha256:\(Self.key)"])
+        #expect(removed.deleted == [try ParsedDigest(parsing: "sha256:\(Self.key)")])
         #expect(!FileManager.default.fileExists(atPath: liveFill))
     }
 
@@ -350,8 +350,8 @@ struct SnapshotManagerTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
 
         try await f.snapshots.unpack(f.image, for: Self.platform)
-        let cloning = try Self.lock(f.lock, shared: true)
-        defer { Self.unlock(cloning) }
+        let cloning = try ExternalLock.lock(f.lock, shared: true)
+        defer { ExternalLock.unlock(cloning) }
 
         let result = try await f.snapshots.delete(keeping: [])
         #expect(result.deleted.isEmpty)
@@ -424,37 +424,6 @@ struct SnapshotManagerTests {
         }
         let indexDescriptor = Descriptor(mediaType: MediaTypes.index, digest: "sha256:\(indexHex)", size: Int64(index.count))
         return Containerization.Image(description: .init(reference: "example.com/layers:latest", descriptor: indexDescriptor), contentStore: store)
-    }
-
-    /// Takes the lock the way another process would: a separate `open(2)` and `flock(2)`.
-    private static func lock(_ path: String, shared: Bool = false) throws -> Int32 {
-        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard fd >= 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        guard flock(fd, shared ? LOCK_SH : LOCK_EX) == 0 else {
-            let code = errno
-            close(fd)
-            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-        }
-        return fd
-    }
-
-    private static func tryLock(_ path: String) -> Int32? {
-        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard fd >= 0 else {
-            return nil
-        }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            close(fd)
-            return nil
-        }
-        return fd
-    }
-
-    private static func unlock(_ fd: Int32) {
-        _ = flock(fd, LOCK_UN)
-        close(fd)
     }
 
     private static func inode(_ path: String) throws -> UInt64 {

@@ -18,16 +18,24 @@ import ContainerizationError
 import ContainerizationExtras
 import ContainerizationOCI
 import Foundation
+import Synchronization
 
 /// An ImageStore handles the mappings between an image's
 /// reference and the underlying descriptor inside of a content store.
+///
+/// Changes to the store take a lock on `store.lock` in `path`, so `ImageStore` instances on the same
+/// path, in this process or others, do not lose each other's references or delete blobs that a new
+/// image needs. Pulls and loads hold the lock only while they commit, not while they download or read
+/// the image. Use ``withLock(_:)`` to make several changes under one hold of the lock.
 public actor ImageStore: Sendable {
     /// The ImageStore path it was created with.
     public nonisolated let path: URL
 
     private let referenceManager: ReferenceManager
     internal let contentStore: ContentStore
-    internal let lock: AsyncLock = AsyncLock()
+    /// The key of this store's lock in `holds`. Symlinks are resolved so that a nested call through a
+    /// store that spells the same root differently shares the hold, and does not wait for itself.
+    nonisolated let lockPath: String
 
     public init(path: URL, contentStore: ContentStore? = nil) throws {
         try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
@@ -39,8 +47,75 @@ public actor ImageStore: Sendable {
         }
 
         self.path = path
+        self.lockPath = path.resolvingSymlinksInPath().appendingPathComponent("store.lock").path
         self.referenceManager = try ReferenceManager(path: path)
     }
+
+    /// Runs `body` while holding the store lock, so that several changes happen together, for example
+    /// deleting images and then their unused blobs.
+    ///
+    /// Changes that `body` makes through any `ImageStore` on this path, including changes from child
+    /// tasks and from `Task {}` tasks it starts, run under the held lock and take turns, so changes
+    /// that run at the same time do not lose each other's work. A task that is still running after
+    /// `body` returns takes the lock again. A `withLock` inside `body` runs as one change: no other
+    /// change runs during its body. Changes made through the `ContentStore` directly do not take
+    /// turns: make them while no other task changes the store.
+    ///
+    /// Waiting for the lock is cancellable. Do not make `body`, or a `withLock` inside it, wait for a
+    /// task that changes this store and that does not share the hold: a detached task, or a task that
+    /// `body` did not start. That task waits for the turn or the lock that the waiter holds.
+    ///
+    /// Take the store lock before a `SnapshotManager` snapshot lock, never while holding one.
+    public nonisolated(nonsending) func withLock<T>(_ body: () async throws -> T) async throws -> T {
+        try await self.change {
+            try await self.share(body)
+        }
+    }
+
+    /// Runs one change to the store: in a turn on the innermost live hold that the current task
+    /// shares, or else under a new hold of the lock. All changes go through here.
+    nonisolated(nonsending) func change<T>(_ body: () async throws -> T) async throws -> T {
+        var hold = Self.holds[self.lockPath]
+        while let current = hold {
+            // A change that a change on this task makes, such as the cleanup in a delete.
+            if Self.turns.contains(current.turnKey) {
+                return try await body()
+            }
+            if let result = try await current.takeTurn(body) {
+                return result
+            }
+            // The hold ended, maybe while the task waited. The hold it was made in can still be live.
+            hold = current.parent
+        }
+        return try await LockFile.withLock(at: self.lockPath) {
+            try await self.share {
+                try await self.change(body)
+            }
+        }
+    }
+
+    /// Runs `body` under a new hold, which the tasks it starts share. The caller holds the lock, or a
+    /// turn on an outer hold, until this returns.
+    nonisolated(nonsending) private func share<T>(_ body: () async throws -> T) async throws -> T {
+        let hold = Hold(parent: Self.holds[self.lockPath])
+        defer { await hold.end() }
+        var holds = Self.holds
+        holds[self.lockPath] = hold
+        // `body` runs without the caller's turn, so that the tasks it starts take turns, and a task
+        // that falls back to the outer hold after this one ends waits for its turn there.
+        return try await Self.$holds.withValue(holds) {
+            try await Self.$turns.withValue([]) {
+                try await body()
+            }
+        }
+    }
+
+    /// The innermost store lock hold that the current task shares, by lock path. Tasks inherit it, so
+    /// a task can outlive its hold.
+    @TaskLocal private static var holds: [String: Hold] = [:]
+    /// The turn keys of the holds whose turn the current task has. Only change bodies have a turn,
+    /// and they start no tasks that could inherit it.
+    @TaskLocal fileprivate static var turns: Set<String> = []
 
     /// Return the default image store for the current user.
     public static let `default`: ImageStore = {
@@ -118,15 +193,10 @@ extension ImageStore {
     /// - Returns: A `Containerization.Image`
     @discardableResult
     public func create(description: Image.Description) async throws -> Image {
-        try await self.lock.withLock { ctx in
-            try await self._create(description: description, lock: ctx)
+        try await self.change {
+            try await self.referenceManager.create(description: description)
+            return Image(description: description, contentStore: self.contentStore)
         }
-    }
-
-    @discardableResult
-    internal func _create(description: Image.Description, lock: AsyncLock.Context) async throws -> Image {
-        try await self.referenceManager.create(description: description)
-        return Image(description: description, contentStore: self.contentStore)
     }
 
     /// Delete an image from the `ImageStore`.
@@ -135,10 +205,10 @@ extension ImageStore {
     ///   - reference: Name of the image that is to be deleted.
     ///   - performCleanup: Perform a garbage collection on the `ContentStore`, removing all unreferenced image layers and manifests,
     public func delete(reference: String, performCleanup: Bool = false) async throws {
-        try await self.lock.withLock { lockCtx in
+        try await self.change {
             try await self.referenceManager.delete(reference: reference)
             if performCleanup {
-                try await self._cleanUpOrphanedBlobs(lockCtx)
+                try await self.cleanUpOrphanedBlobs()
             }
         }
     }
@@ -150,8 +220,8 @@ extension ImageStore {
     ///   `freed` : The total size of the items that were deleted.
     @discardableResult
     public func cleanUpOrphanedBlobs() async throws -> (deleted: [String], freed: UInt64) {
-        try await self.lock.withLock { lockCtx in
-            try await self._cleanUpOrphanedBlobs(lockCtx)
+        try await self.change {
+            try await self.contentStore.delete(keeping: self.referencedDigests())
         }
     }
 
@@ -159,31 +229,14 @@ extension ImageStore {
     ///
     /// - Returns: The total size in bytes of blobs that are not referenced by any image.
     public func calculateOrphanedBlobsSize() async throws -> UInt64 {
-        try await self.lock.withLock { lockCtx in
-            try await self._calculateOrphanedBlobsSize(lockCtx)
+        try await self.change {
+            try await self._calculateOrphanedBlobsSize()
         }
     }
 
-    @discardableResult
-    private func _cleanUpOrphanedBlobs(_ lock: AsyncLock.Context) async throws -> (deleted: [String], freed: UInt64) {
-        let images = try await self.list()
-        var referenced: [String] = []
-        for image in images {
-            try await referenced.append(contentsOf: image.referencedDigests().uniqued())
-        }
-        let (deleted, size) = try await self.contentStore.delete(keeping: referenced)
-        return (deleted, size)
-    }
-
-    private func _calculateOrphanedBlobsSize(_ lock: AsyncLock.Context) async throws -> UInt64 {
-        let images = try await self.list()
-        var referenced: [String] = []
-        for image in images {
-            try await referenced.append(contentsOf: image.referencedDigests().uniqued())
-        }
-
+    private func _calculateOrphanedBlobsSize() async throws -> UInt64 {
         // Calculate size of blobs not in the referenced list
-        let referencedSet = Set(referenced.map { (try? ParsedDigest(parsingPathComponent: $0).encoded) ?? $0 })
+        let referencedSet = Set(try await self.referencedDigests().map { (try? ParsedDigest(parsingPathComponent: $0).encoded) ?? $0 })
         let blobsPath = self.path.appendingPathComponent("content/blobs/sha256")
 
         let fileManager = FileManager.default
@@ -208,6 +261,14 @@ extension ImageStore {
         return orphanedSize
     }
 
+    private func referencedDigests() async throws -> [String] {
+        var referenced: [String] = []
+        for image in try await self.list() {
+            try await referenced.append(contentsOf: image.referencedDigests().uniqued())
+        }
+        return referenced
+    }
+
     /// Tag an existing image such that it can be referenced by another name.
     ///
     /// - Parameters:
@@ -217,15 +278,16 @@ extension ImageStore {
     ///         as that of the image with reference `existing.`
     /// - Returns: A `Containerization.Image` object to the newly created image.
     public func tag(existing: String, new: String) async throws -> Image {
-        let old = try await self.get(reference: existing)
-        let descriptor = old.descriptor
         do {
             _ = try Reference.parse(new)
         } catch {
             throw ContainerizationError(.invalidArgument, message: "invalid reference \(new), error: \(error)")
         }
-        let newDescription = Image.Description(reference: new, descriptor: descriptor)
-        return try await self.create(description: newDescription)
+        // Under the lock, so that `existing` cannot be deleted with its blobs before the new reference is written.
+        return try await self.change {
+            let old = try await self.get(reference: existing)
+            return try await self.create(description: Image.Description(reference: new, descriptor: old.descriptor))
+        }
     }
 }
 
@@ -260,19 +322,34 @@ extension ImageStore {
         }
 
         let rootDescriptor = try await client.resolve(name: name, tag: tag)
-        let (id, tempDir) = try await self.contentStore.newIngestSession()
-        let operation = ImportOperation(
-            name: name, contentStore: self.contentStore, client: client, ingestDir: tempDir, progress: progress, maxConcurrentDownloads: maxConcurrentDownloads)
-        do {
+        return try await self.ingest(using: self.contentStore) { ingestDir in
+            let operation = ImportOperation(
+                name: name, contentStore: self.contentStore, client: client, ingestDir: ingestDir, progress: progress, maxConcurrentDownloads: maxConcurrentDownloads)
             let index = try await operation.import(root: rootDescriptor, matcher: matcher)
-            return try await self.lock.withLock { lock in
-                try await self.contentStore.completeIngestSession(id)
-                let description = Image.Description(reference: reference, descriptor: index)
-                let image = try await self._create(description: description, lock: lock)
-                return image
+            return [Image.Description(reference: reference, descriptor: index)]
+        }[0]
+    }
+
+    /// Writes content into a new ingest session of `contentStore` with `write`, then moves it into
+    /// the store and creates the images that `write` describes, in one change under the store lock.
+    /// Every commit of new content goes through here, so no image is created outside the lock that
+    /// keeps a cleanup from deleting its content. Cancels the session if any step fails.
+    nonisolated(nonsending) func ingest(
+        using contentStore: ContentStore, _ write: (URL) async throws -> [Image.Description]
+    ) async throws -> [Image] {
+        let (id, ingestDir) = try await contentStore.newIngestSession()
+        do {
+            let descriptions = try await write(ingestDir)
+            return try await self.change {
+                try await contentStore.completeIngestSession(id)
+                var images: [Image] = []
+                for description in descriptions {
+                    images.append(try await self.create(description: description))
+                }
+                return images
             }
         } catch {
-            try? await self.contentStore.cancelIngestSession(id)
+            try? await contentStore.cancelIngestSession(id)
             throw error
         }
     }
@@ -405,5 +482,37 @@ extension ImageStore {
             }
             throw error
         }
+    }
+}
+
+/// A hold of an `ImageStore` lock that several tasks share. Their changes take turns on it.
+private final class Hold: Sendable {
+    /// The hold this one was made in, during a turn on it.
+    let parent: Hold?
+    let turnKey: String
+    private let live = Atomic(true)
+    private static let nextID = Atomic<UInt64>(0)
+
+    init(parent: Hold?) {
+        self.parent = parent
+        self.turnKey = "image store hold \(Self.nextID.add(1, ordering: .relaxed).newValue)"
+    }
+
+    /// Runs `body` in the caller's turn, or returns `nil` if the hold ended first.
+    nonisolated(nonsending) func takeTurn<T>(_ body: () async throws -> T) async throws -> T? {
+        try await Turns.take(self.turnKey) {
+            guard self.live.load(ordering: .acquiring) else {
+                return nil
+            }
+            return try await ImageStore.$turns.withValue(ImageStore.turns.union([self.turnKey])) {
+                try await body()
+            }
+        }
+    }
+
+    /// Ends the hold after the change that has its turn, if any. Later changes find it ended.
+    func end() async {
+        self.live.store(false, ordering: .releasing)
+        await Turns.waitForIdle(self.turnKey)
     }
 }

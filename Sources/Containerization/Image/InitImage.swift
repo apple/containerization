@@ -14,7 +14,6 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import ContainerizationError
 import ContainerizationOCI
 import Foundation
 
@@ -46,9 +45,7 @@ extension InitImage {
         reference: String, rootfs: URL, platform: Platform,
         labels: [String: String] = [:], imageStore: ImageStore, contentStore: ContentStore
     ) async throws -> InitImage {
-
-        let indexDescriptorStore = AsyncStore<Descriptor>()
-        try await contentStore.ingest { dir in
+        let image = try await imageStore.ingest(using: contentStore) { dir in
             let writer = try ContentWriter(for: dir)
             var result = try writer.create(from: rootfs)
             let layerDescriptor = Descriptor(mediaType: ContainerizationOCI.MediaTypes.imageLayerGzip, digest: result.digest.digestString, size: result.size)
@@ -70,16 +67,8 @@ extension InitImage {
             result = try writer.create(from: index)
 
             let indexDescriptor = Descriptor(mediaType: ContainerizationOCI.MediaTypes.index, digest: result.digest.digestString, size: result.size)
-            await indexDescriptorStore.set(indexDescriptor)
-
-        }
-
-        guard let indexDescriptor = await indexDescriptorStore.get() else {
-            throw ContainerizationError(.notFound, message: "image for \(reference) not found")
-        }
-
-        let description = Image.Description(reference: reference, descriptor: indexDescriptor)
-        let image = try await imageStore.create(description: description)
+            return [Image.Description(reference: reference, descriptor: indexDescriptor)]
+        }[0]
         return InitImage(image: image)
     }
 }
