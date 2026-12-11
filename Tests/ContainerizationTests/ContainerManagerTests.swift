@@ -216,6 +216,32 @@ struct ContainerManagerTests {
         #expect(!fm.fileExists(atPath: root.appendingPathComponent("containers").appendingPathComponent("rootfs-mount-failed").path))
     }
 
+    @Test func testCreateWithSnapshotsRejectsARootfsSize() async throws {
+        let fm = FileManager.default
+        let root = fm.uniqueTemporaryDirectory(create: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let snapshots = try SnapshotManager(path: root.appendingPathComponent("snapshots"), capacityInBytes: 16.mib())
+        var manager = try ContainerManager(vmm: UnbootableVirtualMachineManager(), root: root, snapshots: snapshots)
+
+        let layout = try ImageStoreTests.extractScratch()
+        defer { try? fm.removeItem(at: layout) }
+        let image = try #require(try await manager.imageStore.load(from: layout).first)
+
+        let error = await #expect(throws: ContainerizationError.self) {
+            _ = try await manager.create("sized", image: image, rootfsSizeInBytes: 16.mib(), networking: false) { _ in }
+        }
+        #expect(error?.code == .invalidArgument)
+        #expect(try await snapshots.get(image) == nil)
+        #expect(!fm.fileExists(atPath: root.appendingPathComponent("containers").appendingPathComponent("sized").path))
+
+        // The reference overload fails before it pulls, so an unreachable registry does not matter.
+        let byReference = await #expect(throws: ContainerizationError.self) {
+            _ = try await manager.create("sized", reference: "registry.invalid/missing:latest", rootfsSizeInBytes: 16.mib(), networking: false) { _ in }
+        }
+        #expect(byReference?.code == .invalidArgument)
+    }
+
     @Test func testCreateFromSnapshotClonesTheSnapshotIntoTheContainerDirectory() async throws {
         let fm = FileManager.default
         let root = fm.uniqueTemporaryDirectory(create: true)

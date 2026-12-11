@@ -83,4 +83,52 @@ struct LocalContentStoreTests {
         let blobPath = dir.appendingPathComponent("blobs/sha256").appendingPathComponent(Self.digestA)
         #expect(!FileManager.default.fileExists(atPath: blobPath.path))
     }
+
+    @Test func copyFailsOverToAbsentWhenAnotherStoreDeletesTheContent() async throws {
+        let dir = FileManager.default.uniqueTemporaryDirectory(create: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let copier = try LocalContentStore(path: dir)
+        let deleter = try LocalContentStore(path: dir)
+        let payload = Data((0..<256 * 1024).map { UInt8($0 % 251) })
+        let blob = dir.appending(path: "blobs/sha256/\(Self.digestA)")
+        let staging = dir.appending(path: "staging")
+
+        // Another store, as another process would, deletes and adds the content again while it is copied.
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        let churn = Task {
+            while ContinuousClock.now < deadline {
+                try payload.write(to: staging)
+                _ = rename(staging.path, blob.path)
+                try await deleter.delete(digests: [Self.digestA])
+            }
+        }
+        var copies = 0
+        while ContinuousClock.now < deadline {
+            let destination = dir.appending(path: "copy-\(UUID().uuidString)")
+            if try await copier.copy(digest: Self.digestA, to: destination) {
+                #expect(try Data(contentsOf: destination) == payload)
+                copies += 1
+            }
+            try? FileManager.default.removeItem(at: destination)
+        }
+        try await churn.value
+        #expect(copies > 0)
+    }
+
+    @Test func copyRejectsAnExistingDestination() async throws {
+        let dir = FileManager.default.uniqueTemporaryDirectory(create: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try LocalContentStore(path: dir)
+        try await store.ingest { tempDir in
+            try Data("content".utf8).write(to: tempDir.appendingPathComponent(Self.digestA))
+        }
+        let destination = dir.appending(path: "existing")
+        try Data("existing".utf8).write(to: destination)
+
+        await #expect(throws: (any Error).self) {
+            try await store.copy(digest: Self.digestA, to: destination)
+        }
+        #expect(try Data(contentsOf: destination) == Data("existing".utf8))
+        #expect(try await !store.copy(digest: Self.digestB, to: dir.appending(path: "absent")))
+    }
 }
