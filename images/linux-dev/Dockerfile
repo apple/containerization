@@ -73,13 +73,19 @@ RUN apt-get update \
 # tampered tarball can't poison the dev image.
 ARG ZIG_VERSION=0.13.0
 ARG ZIG_AARCH64_SHA256=041ac42323837eb5624068acd8b00cd5777dac4cf91179e8dad7a7e90dd0c556
+ARG ZIG_X86_64_SHA256=d45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea
 RUN set -eux; \
+    case "$(uname -m)" in \
+      aarch64) zig_arch=aarch64; zig_sha="${ZIG_AARCH64_SHA256}" ;; \
+      x86_64)  zig_arch=x86_64;  zig_sha="${ZIG_X86_64_SHA256}" ;; \
+      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
     curl -fsSL -o /tmp/zig.tar.xz \
-        "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-aarch64-${ZIG_VERSION}.tar.xz"; \
-    echo "${ZIG_AARCH64_SHA256}  /tmp/zig.tar.xz" | sha256sum -c -; \
+        "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-${zig_arch}-${ZIG_VERSION}.tar.xz"; \
+    echo "${zig_sha}  /tmp/zig.tar.xz" | sha256sum -c -; \
     tar -xJf /tmp/zig.tar.xz -C /opt; \
     rm /tmp/zig.tar.xz; \
-    ln -s "/opt/zig-linux-aarch64-${ZIG_VERSION}" /opt/zig
+    ln -s "/opt/zig-linux-${zig_arch}-${ZIG_VERSION}" /opt/zig
 ENV PATH="/opt/zig:${PATH}"
 
 # Wrapper scripts that look like conventional cross toolchains —
