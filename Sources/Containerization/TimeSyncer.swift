@@ -37,28 +37,16 @@ actor TimeSyncer {
         self.task = Task {
             while true {
                 do {
-                    do {
-                        try await Task.sleep(for: interval)
-                    } catch {
-                        return
-                    }
-
-                    guard !paused else {
-                        continue
-                    }
-
-                    var timeval = timeval()
-                    guard gettimeofday(&timeval, nil) == 0 else {
-                        throw POSIXError.fromErrno()
-                    }
-
-                    try await context.setTime(
-                        sec: Int64(timeval.tv_sec),
-                        usec: Int32(timeval.tv_usec)
-                    )
+                    try await Task.sleep(for: interval)
                 } catch {
-                    self.logger?.error("failed to sync time with guest agent: \(error)")
+                    return
                 }
+
+                guard !paused else {
+                    continue
+                }
+
+                await self.sync(context)
             }
         }
     }
@@ -67,8 +55,28 @@ actor TimeSyncer {
         self.paused = true
     }
 
+    /// Resumes syncing and syncs at once, since the guest clock stood still while paused.
     func resume() async {
         self.paused = false
+        if let context {
+            await sync(context)
+        }
+    }
+
+    private func sync(_ context: Vminitd) async {
+        do {
+            var timeval = timeval()
+            guard gettimeofday(&timeval, nil) == 0 else {
+                throw POSIXError.fromErrno()
+            }
+
+            try await context.setTime(
+                sec: Int64(timeval.tv_sec),
+                usec: Int32(timeval.tv_usec)
+            )
+        } catch {
+            self.logger?.error("failed to sync time with guest agent: \(error)")
+        }
     }
 
     func close() async throws {
