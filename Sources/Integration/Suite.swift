@@ -514,6 +514,8 @@ struct IntegrationSuite: AsyncParsableCommand {
             Test("container manager", testContainerManagerCreate),
             Test("container manager snapshot", testContainerManagerCreateFromSnapshot),
             Test("container reuse", testContainerReuse),
+            Test("container pause and resume", testContainerPauseResume),
+            Test("container stop while paused", testContainerStopWhilePaused),
             Test("container /dev/console", testContainerDevConsole),
 
             // Capabilities
