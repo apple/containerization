@@ -58,3 +58,5 @@ jobs:
 
       - name: Run unit tests
         run: swift test --disable-automatic-resolution -Xswiftc -warnings-as-errors
+        env:
+          ENABLE_REGISTRY_TESTS: "1"

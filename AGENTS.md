@@ -7,7 +7,7 @@ The project is built via `make`, not directly with `swift build`. Two Swift pack
 - `make all` — build everything (`containerization` + `vminitd` + `init.ext4` rootfs in `bin/`). Default `BUILD_CONFIGURATION=debug`; pass `release` (or use `make release`) for optimized builds.
 - `make containerization` — build just the host-side Swift package (skips vminitd).
 - `make vminitd` — build vminitd / vmexec only. On macOS this runs `swift build --swift-sdk …-swift-linux-musl` *inside the Linux dev container* via the `container` CLI (the cloud-hypervisor build model), producing static musl binaries at `vminitd/bin/`; no host Swiftly/SDK needed. `make linux-build LIBC=glibc` builds via a Linux dev container.
-- `make test` — unit tests with code coverage. `make coverage` regenerates the coverage report.
+- `make test` — unit tests with code coverage. `make coverage` regenerates the coverage report. `OCIClientTests` and `ImageStoreImagePullTests` talk to live registries (ghcr.io and others) and are skipped unless `ENABLE_REGISTRY_TESTS` is set; CI sets it.
 - `make integration` — runs `bin/containerization-integration`. Requires an in-repo kernel under `bin/` (`bin/vmlinux-arm64` on arm64, `bin/vmlinuz-x86_64` or `bin/vmlinux-x86_64` on x86_64); if absent, run `make fetch-default-kernel` to download the Kata-provided kernel for the host arch.
 - Single test: `swift test --filter ContainerizationOCITests.ReferenceTests/testParsing` (Swift Testing / XCTest filter syntax). Targets are listed in `Package.swift`.
 - `make linux-test` — runs `swift test` inside the Linux dev container (requires the `container` CLI from apple/container).

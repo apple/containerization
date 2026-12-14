@@ -133,6 +133,7 @@ jobs:
           make fetch-default-kernel
           make test integration
         env:
+          ENABLE_REGISTRY_TESTS: "1"
           REGISTRY_TOKEN: ${{ github.token }}
           REGISTRY_USERNAME: ${{ github.actor }}
 
