@@ -25,11 +25,10 @@ import Testing
 struct VsockListenerTests {
     @Test func connectionOwnerOutlivesTheDescriptorHandoff() throws {
         var handle: FileHandle? = FileHandle(forReadingAtPath: "/dev/null")
-        try #require(handle != nil)
 
         var owner: ConnectionOwner? = ConnectionOwner()
         weak let weakOwner = owner
-        retainConnectionOwner(owner!, for: handle!)
+        try retainConnectionOwner(#require(owner), for: #require(handle))
         owner = nil
 
         #expect(weakOwner != nil)
@@ -56,7 +55,7 @@ struct VsockListenerTests {
             let handle = FileHandle(fileDescriptor: descriptors[0], closeOnDealloc: false)
             var owner: ConnectionOwner? = ConnectionOwner()
             weakOwner = owner
-            retainConnectionOwner(owner!, for: handle)
+            try retainConnectionOwner(#require(owner), for: handle)
 
             client = try await Vminitd(connection: handle, group: group)
             owner = nil
