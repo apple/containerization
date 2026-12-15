@@ -38,4 +38,13 @@ struct AsyncSignalHandlerTests {
         // Cancellation remains safe after all resources have been drained.
         handler.cancel()
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func streamsRequestedAfterCancellationFinish() async {
+        let handler = AsyncSignalHandler.create(notify: [])
+        handler.cancel()
+
+        var iterator = handler.signals.makeAsyncIterator()
+        #expect(await iterator.next() == nil)
+    }
 }

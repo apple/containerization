@@ -29,13 +29,19 @@ import Darwin
 /// interface to get notified of received signals.
 public final class AsyncSignalHandler: Sendable {
     /// An async stream that returns the signal that was caught, if ever.
+    /// A stream requested after cancellation is already finished.
     public var signals: AsyncStream<Int32> {
         let (stream, cont) = AsyncStream.makeStream(of: Int32.self)
-        self.state.withLock {
-            $0.conts.append(cont)
-        }
         cont.onTermination = { @Sendable _ in
             self.cancel()
+        }
+        let registered = self.state.withLock { state in
+            guard !state.isCancelled else { return false }
+            state.conts.append(cont)
+            return true
+        }
+        if !registered {
+            cont.finish()
         }
         return stream
     }
@@ -44,6 +50,7 @@ public final class AsyncSignalHandler: Sendable {
     /// DispatchSignalSource's for each registered signal.
     public func cancel() {
         let resources = self.state.withLock {
+            $0.isCancelled = true
             let continuations = $0.conts
             let sources = $0.sources
             $0.conts.removeAll()
@@ -63,6 +70,7 @@ public final class AsyncSignalHandler: Sendable {
     }
 
     struct State: Sendable {
+        var isCancelled = false
         var conts: [AsyncStream<Int32>.Continuation] = []
         // `sources` isn't used concurrently.
         nonisolated(unsafe) var sources: [any DispatchSourceSignal] = []
