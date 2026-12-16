@@ -50,13 +50,20 @@ public func withUnsafeLittleEndianBuffer<T>(
 }
 
 extension UnsafeRawBufferPointer {
-    // loads littleEndian raw data, converts it native endian format and calls UnsafeRawBufferPointer.load
+    /// Loads a `T` from the first `MemoryLayout<T>.size` bytes of the buffer, reading them as little endian.
+    ///
+    /// The buffer must hold at least `MemoryLayout<T>.size` bytes, and bytes past that size are ignored. A shorter buffer is a
+    /// programmer error, and this traps in every build configuration except `-Ounchecked`. `UnsafeRawBufferPointer.load(as:)`
+    /// checks the length only in debug builds, so without this a release build reads past the end of the buffer.
+    /// A caller that loads from untrusted data has to check the length itself and throw.
     public func loadLittleEndian<T>(as type: T.Type) -> T {
+        let size = MemoryLayout<T>.size
+        precondition(self.count >= size, "loadLittleEndian: \(self.count) bytes is too short to load \(T.self), which needs \(size)")
         switch Endian {
         case .little:
             return self.load(as: T.self)
         case .big:
-            let buffer = Array(self.reversed())
+            let buffer = Array(self.prefix(size).reversed())
             return buffer.withUnsafeBytes { ptr in
                 ptr.load(as: T.self)
             }
