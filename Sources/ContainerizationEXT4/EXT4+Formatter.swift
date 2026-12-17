@@ -165,30 +165,42 @@ extension EXT4 {
             guard targetInode.linksCount < EXT4.MaxLinks else {
                 throw Error.maximumLinksExceeded(target)
             }
+            // The count goes up before `link` is unlinked, not after. If `link` is another name for the target, or a
+            // directory that holds it, the unlink would otherwise free the target's inode.
             targetInode.linksCount += 1
             targetInodePtr.pointee = targetInode
-            let parentPath: FilePath = link.dir
-            if self.tree.lookup(path: link) != nil {
-                try self.unlink(path: link)
+            do {
+                let parentPath: FilePath = link.dir
+                if self.tree.lookup(path: link) != nil {
+                    try self.unlink(path: link)
+                }
+                let parentTreeNodePtr = try self.createDirectories(at: parentPath)
+                let parentTreeNode = parentTreeNodePtr.pointee
+                let parentInodePtr = self.inodes[Int(parentTreeNode.inode) - 1]
+                let parentInode = parentInodePtr.pointee
+                guard parentInode.linksCount < EXT4.MaxLinks else {
+                    throw Error.maximumLinksExceeded(parentPath)
+                }
+                let linkTreeNodePtr = Ptr(
+                    FileTree.FileTreeNode(
+                        inode: targetNode.inode,
+                        name: link.base,
+                        parent: parentTreeNodePtr,
+                        children: [],
+                        blocks: nil,
+                        link: targetNode.inode
+                    ))
+                parentTreeNode.addChild(linkTreeNodePtr)
+                parentTreeNodePtr.pointee = parentTreeNode
+            } catch {
+                // No entry was added for the new link, so take back the count.
+                var restored = targetInodePtr.pointee
+                if restored.linksCount > 0 {
+                    restored.linksCount -= 1
+                }
+                targetInodePtr.pointee = restored
+                throw error
             }
-            let parentTreeNodePtr = try self.createDirectories(at: parentPath)
-            let parentTreeNode = parentTreeNodePtr.pointee
-            let parentInodePtr = self.inodes[Int(parentTreeNode.inode) - 1]
-            let parentInode = parentInodePtr.pointee
-            guard parentInode.linksCount < EXT4.MaxLinks else {
-                throw Error.maximumLinksExceeded(parentPath)
-            }
-            let linkTreeNodePtr = Ptr(
-                FileTree.FileTreeNode(
-                    inode: targetNode.inode,
-                    name: link.base,
-                    parent: parentTreeNodePtr,
-                    children: [],
-                    blocks: nil,
-                    link: targetNode.inode
-                ))
-            parentTreeNode.addChild(linkTreeNodePtr)
-            parentTreeNodePtr.pointee = parentTreeNode
         }
 
         // Returns the directory at `path`, creating it and any missing ancestors like `mkdir -p`.
