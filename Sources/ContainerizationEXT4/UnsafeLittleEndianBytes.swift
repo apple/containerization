@@ -57,7 +57,7 @@ extension UnsafeRawBufferPointer {
         case .little:
             return self.load(as: T.self)
         case .big:
-            let buffer = Array(self.reversed())
+            let buffer = Array(self.prefix(MemoryLayout<T>.size).reversed())
             return buffer.withUnsafeBytes { ptr in
                 ptr.load(as: T.self)
             }
