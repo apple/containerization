@@ -472,25 +472,43 @@ extension EXT4 {
                 throw Error.maximumLinksExceeded(parentPathForError())
             }
 
-            let childInodePtr = Ptr(Inode())
             var childInode = Inode()
             var startBlock: UInt32 = 0
             var endBlock: UInt32 = 0
-            defer {  // update metadata
-                childInodePtr.pointee = childInode
-                parentInodePtr.pointee = parentInode
-                self.inodes.append(childInodePtr)
-                let childTreeNodePtr = Ptr(
-                    FileTree.FileTreeNode(
-                        inode: InodeNumber(self.inodes.count),
-                        name: name,
-                        parent: parentTreeNodePtr,
-                        children: [],
-                        blocks: (startBlock, endBlock)
-                    ))
-                parentTreeNode.addChild(childTreeNodePtr)
-                parentTreeNodePtr.pointee = parentTreeNode
-            }
+            // Fill in the entry first and attach it only if that succeeds, so a failed `create` leaves nothing in the image.
+            // Data that was already written to the file stays there, unreferenced.
+            try self.populate(
+                child: &childInode, parent: &parentInode, startBlock: &startBlock, endBlock: &endBlock,
+                link: link, mode: mode, ts: ts, buf: buf, uid: uid, gid: gid, xattrs: xattrs, fileBuffer: fileBuffer)
+            parentInodePtr.pointee = parentInode
+            self.inodes.append(Ptr(childInode))
+            let childTreeNodePtr = Ptr(
+                FileTree.FileTreeNode(
+                    inode: InodeNumber(self.inodes.count),
+                    name: name,
+                    parent: parentTreeNodePtr,
+                    children: [],
+                    blocks: (startBlock, endBlock)
+                ))
+            parentTreeNode.addChild(childTreeNodePtr)
+            parentTreeNodePtr.pointee = parentTreeNode
+        }
+
+        // Fills in `childInode` and writes the entry's data to the file. Also updates `parentInode` when the entry is a directory.
+        private func populate(
+            child childInode: inout Inode,
+            parent parentInode: inout Inode,
+            startBlock: inout UInt32,
+            endBlock: inout UInt32,
+            link: FilePath?,
+            mode: UInt16,
+            ts: FileTimestamps,
+            buf: (any ReadableStream)?,
+            uid: UInt32?,
+            gid: UInt32?,
+            xattrs: [String: Data]?,
+            fileBuffer: UnsafeMutableBufferPointer<UInt8>?
+        ) throws {
             childInode.mode = mode
             // uid,gid
             if let uid {
