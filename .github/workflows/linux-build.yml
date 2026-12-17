@@ -48,7 +48,7 @@ jobs:
         run: make containerization
 
       - name: Build vminitd (glibc)
-        run: make -C vminitd SWIFT_CONFIGURATION="--disable-automatic-resolution -Xswiftc -warnings-as-errors"
+        run: make -C vminitd LIBC=glibc
 
       - name: Install Static Linux SDK
         run: make -C vminitd linux-sdk

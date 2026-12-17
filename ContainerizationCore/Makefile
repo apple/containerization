@@ -37,6 +37,19 @@ SCRATCH_ROOT ?=
 SCRATCH_PATH ?= $(if $(SCRATCH_ROOT),$(SCRATCH_ROOT)/build-containerization-core)
 SWIFT_CONFIGURATION := $(if $(filter-out false,$(WARNINGS_AS_ERRORS)),-Xswiftc -warnings-as-errors) --disable-automatic-resolution $(if $(SCRATCH_PATH),--scratch-path $(SCRATCH_PATH))
 
+# vmexec is built with vminitd's flags: LIBC=musl links statically against the
+# $(MUSL_ARCH) Static Linux SDK, LIBC=glibc against the toolchain's glibc.
+LIBC ?= musl
+ifeq ($(LIBC),musl)
+VMEXEC_SDK_FLAGS := --swift-sdk $(MUSL_ARCH)-swift-linux-musl
+# TODO: Remove once Swift no longer passes `-rdynamic` to static links.
+VMEXEC_SDK_FLAGS += -Xswiftc -Xclang-linker -Xswiftc -Wno-unused-command-line-argument
+endif
+VMEXEC_WARNING_FLAGS := $(if $(filter-out false,$(WARNINGS_AS_ERRORS)),-Xswiftc -warnings-as-errors)
+VMEXEC_BUILD = $(SWIFT) build -c $(BUILD_CONFIGURATION) $(VMEXEC_SDK_FLAGS) $(VMEXEC_WARNING_FLAGS) -Xlinker -s --disable-automatic-resolution \
+	$(if $(SCRATCH_PATH),--scratch-path $(SCRATCH_PATH))
+INSTALL_DIR ?= ../vminitd/bin
+
 .DEFAULT_GOAL := all
 
 .PHONY: all
@@ -53,6 +66,14 @@ test:
 musl:
 	@echo Building ContainerizationCore for $(MUSL_ARCH)-swift-linux-musl...
 	@$(SWIFT) build -c $(BUILD_CONFIGURATION) $(SWIFT_CONFIGURATION) --swift-sdk $(MUSL_ARCH)-swift-linux-musl
+
+.PHONY: vmexec
+vmexec:
+	@echo Building vmexec...
+	@mkdir -p $(INSTALL_DIR)
+	@rm -f $(INSTALL_DIR)/vmexec
+	@$(VMEXEC_BUILD) --product vmexec
+	@install "$$($(VMEXEC_BUILD) --show-bin-path)/vmexec" $(INSTALL_DIR)/
 
 .PHONY: clean
 clean:

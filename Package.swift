@@ -33,7 +33,24 @@ let package = Package(
         .library(name: "ContainerizationOS", targets: ["ContainerizationOS"]),
         .library(name: "ContainerizationExtras", targets: ["ContainerizationExtras"]),
         .library(name: "ContainerizationArchive", targets: ["ContainerizationArchive"]),
-        .library(name: "VminitdCore", targets: ["VminitdCore", "Cgroup", "CoreError", "CoreOCI", "LCShim"]),
+        .library(
+            name: "VminitdCore",
+            targets: [
+                "VminitdCore",
+                "VminitdServer",
+                "VminitdSystem",
+                "VminitdNetwork",
+                "VminitdIO",
+                "VminitdVsockProxy",
+                "VminitdFilesystem",
+                "VminitdCopy",
+                "VminitdProcess",
+                "CoreCgroup",
+                "CoreError",
+                "CoreOCI",
+                "CoreShim",
+            ]
+        ),
         .library(name: "CloudHypervisor", targets: ["CloudHypervisor"]),
         .library(name: "ContainerizationTestSupport", targets: ["ContainerizationTestSupport"]),
         .executable(name: "cctl", targets: ["cctl"]),
@@ -85,6 +102,7 @@ let package = Package(
             dependencies: [
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "SystemPackage", package: "swift-system"),
+                "CoreOCI",
                 "CoreSystem",
                 "CoreShim",
             ],
@@ -391,16 +409,142 @@ let package = Package(
             ]
         ),
         .target(
-            name: "LCShim",
-            path: "vminitd/Sources/LCShim"
+            name: "VminitdServer",
+            dependencies: [
+                .product(name: "GRPCCore", package: "grpc-swift-2"),
+                .product(name: "GRPCProtobuf", package: "grpc-swift-protobuf"),
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+                "CoreSandboxContext",
+            ],
+            path: "vminitd/Sources/VminitdServer",
+            swiftSettings: [.strictMemorySafety()]
         ),
         .target(
-            name: "Cgroup",
+            name: "VminitdSystem",
             dependencies: [
-                "CoreCgroup",
-                "CoreOCI",
+                .product(name: "GRPCCore", package: "grpc-swift-2"),
+                .product(name: "Logging", package: "swift-log"),
+                "ContainerizationOS",
+                "CoreSandboxContext",
+                "VminitdServer",
             ],
-            path: "vminitd/Sources/Cgroup",
+            path: "vminitd/Sources/VminitdSystem",
+            swiftSettings: [.strictMemorySafety()]
+        ),
+        .target(
+            name: "VminitdNetwork",
+            dependencies: [
+                .product(name: "GRPCCore", package: "grpc-swift-2"),
+                .product(name: "Logging", package: "swift-log"),
+                "CoreNetlink",
+                "CoreNetwork",
+                "CoreSandboxContext",
+                "VminitdServer",
+            ],
+            path: "vminitd/Sources/VminitdNetwork"
+        ),
+        .target(
+            name: "VminitdIO",
+            dependencies: ["CoreShim"],
+            path: "vminitd/Sources/VminitdIO",
+            swiftSettings: [.strictMemorySafety()]
+        ),
+        .target(
+            name: "VminitdVsockProxy",
+            dependencies: [
+                .product(name: "GRPCCore", package: "grpc-swift-2"),
+                .product(name: "Logging", package: "swift-log"),
+                "ContainerizationIO",
+                "ContainerizationOS",
+                "CoreError",
+                "CoreProcess",
+                "CoreSandboxContext",
+                "CoreShim",
+                "VminitdIO",
+                "VminitdServer",
+            ],
+            path: "vminitd/Sources/VminitdVsockProxy",
+            swiftSettings: [.strictMemorySafety()]
+        ),
+        .target(
+            name: "VminitdFilesystem",
+            dependencies: [
+                .product(name: "GRPCCore", package: "grpc-swift-2"),
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "SystemPackage", package: "swift-system"),
+                "CoreError",
+                "CoreSystem",
+                "CoreSandboxContext",
+                "CoreShim",
+                "VminitdServer",
+            ],
+            path: "vminitd/Sources/VminitdFilesystem",
+            swiftSettings: [.strictMemorySafety()]
+        ),
+        .target(
+            name: "VminitdCopy",
+            dependencies: [
+                .product(name: "GRPCCore", package: "grpc-swift-2"),
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "SystemPackage", package: "swift-system"),
+                "ContainerizationArchive",
+                "ContainerizationOS",
+                "CoreSystem",
+                "CoreSandboxContext",
+                "VminitdServer",
+            ],
+            path: "vminitd/Sources/VminitdCopy",
+            swiftSettings: [.strictMemorySafety()]
+        ),
+        .testTarget(
+            name: "VminitdServiceTests",
+            dependencies: [
+                "VminitdServer",
+                "VminitdSystem",
+                "VminitdNetwork",
+                "VminitdVsockProxy",
+                "VminitdFilesystem",
+                "VminitdCopy",
+                "CoreSandboxContext",
+                .product(name: "GRPCCore", package: "grpc-swift-2"),
+                .product(name: "GRPCInProcessTransport", package: "grpc-swift-2"),
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+            ]
+        ),
+        .target(
+            name: "VminitdProcess",
+            dependencies: [
+                .product(name: "GRPCCore", package: "grpc-swift-2"),
+                .product(name: "GRPCProtobuf", package: "grpc-swift-protobuf"),
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+                .product(name: "SystemPackage", package: "swift-system"),
+                "CoreCgroup",
+                "ContainerizationError",
+                "ContainerizationOS",
+                "CoreNetlink",
+                "CoreOCI",
+                "CoreProcess",
+                "CoreSandboxContext",
+                "CoreShim",
+                "VminitdIO",
+                "VminitdServer",
+            ],
+            path: "vminitd/Sources/VminitdProcess",
+            swiftSettings: [.strictMemorySafety()]
+        ),
+        .testTarget(
+            name: "VminitdProcessTests",
+            dependencies: [
+                "VminitdProcess",
+                "ContainerizationOS",
+                "CoreOCI",
+                "CoreProcess",
+                .product(name: "Logging", package: "swift-log"),
+            ],
             swiftSettings: [.strictMemorySafety()]
         ),
         .target(
@@ -408,18 +552,19 @@ let package = Package(
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Logging", package: "swift-log"),
-                "Containerization",
-                "ContainerizationArchive",
-                "ContainerizationNetlink",
-                "ContainerizationIO",
                 "ContainerizationOS",
-                .product(name: "SystemPackage", package: "swift-system"),
                 .product(name: "GRPCCore", package: "grpc-swift-2"),
                 .product(name: "GRPCNIOTransportHTTP2", package: "grpc-swift-nio-transport"),
-                .product(name: "GRPCProtobuf", package: "grpc-swift-protobuf"),
-                "LCShim",
-                "Cgroup",
+                "CoreShim",
+                "CoreCgroup",
                 "CoreProcess",
+                "VminitdServer",
+                "VminitdSystem",
+                "VminitdNetwork",
+                "VminitdVsockProxy",
+                "VminitdFilesystem",
+                "VminitdCopy",
+                "VminitdProcess",
             ],
             path: "vminitd/Sources/VminitdCore",
             swiftSettings: [.strictMemorySafety()]
@@ -428,9 +573,15 @@ let package = Package(
             name: "VminitdCoreTests",
             dependencies: [
                 "VminitdCore",
-                "Cgroup",
+                "VminitdServer",
+                "CoreCgroup",
+                "CoreOCI",
                 "CoreProcess",
+                "CoreSandboxContext",
+                "VminitdIO",
+                .product(name: "GRPCInProcessTransport", package: "grpc-swift-2"),
                 .product(name: "Logging", package: "swift-log"),
+                .product(name: "NIOPosix", package: "swift-nio"),
             ],
             swiftSettings: [.strictMemorySafety()]
         ),

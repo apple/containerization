@@ -16,7 +16,7 @@
 
 #if os(Linux)
 
-import Cgroup
+import CoreCgroup
 import Foundation
 import Logging
 

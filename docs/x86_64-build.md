@@ -122,7 +122,7 @@ the stage to rerun.
 | Stage | Skip condition | Force rebuild |
 | --- | --- | --- |
 | `cctl` x86 cross | (never skipped — always runs) | n/a |
-| `vminitd` + `vmexec` | both binaries exist under `bin/dist-x86_64/` AND nothing under `vminitd/Sources/`, `vminitd/Package.swift`, or `ContainerizationCore/Sources/` is newer than them | `REBUILD_VMINITD=1` |
+| `vminitd` + `vmexec` | both binaries exist under `bin/dist-x86_64/` AND nothing under `vminitd/Sources/`, `vminitd/Package.swift`, `ContainerizationCore/Sources/`, or `ContainerizationCore/Package.swift` is newer than them | `REBUILD_VMINITD=1` |
 | `cloud-hypervisor` | `bin/dist-x86_64/cloud-hypervisor` exists | `REBUILD_CH=1` |
 | `virtiofsd` | `bin/dist-x86_64/virtiofsd` exists | `REBUILD_VIRTIOFSD=1` |
 | `initfs.ext4` | exists AND is newer than both staged `vminitd` and `vmexec` (also implicitly skipped when `vminitd` was skipped) | `REBUILD_INITFS=1` |

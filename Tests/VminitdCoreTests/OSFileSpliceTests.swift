@@ -26,6 +26,7 @@ import Glibc
 #endif
 
 @testable import VminitdCore
+import VminitdIO
 
 @Suite("OSFile splice tests")
 struct OSFileSpliceTests {

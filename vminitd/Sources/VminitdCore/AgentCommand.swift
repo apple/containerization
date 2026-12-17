@@ -17,8 +17,7 @@
 #if os(Linux)
 
 import ArgumentParser
-import Cgroup
-import Containerization
+import CoreCgroup
 import ContainerizationError
 import ContainerizationOS
 import Foundation
@@ -34,7 +33,7 @@ import Musl
 #elseif canImport(Glibc)
 import Glibc
 #endif
-import LCShim
+import CoreShim
 #endif
 
 public struct AgentCommand: AsyncParsableCommand {
