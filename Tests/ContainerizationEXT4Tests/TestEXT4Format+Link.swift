@@ -76,4 +76,46 @@ struct Ext4FormatLinkTests {
 
         #expect(try EXT4.EXT4Reader(blockDevice: path).superBlock.freeInodesCount == EXT4.EXT4Reader(blockDevice: emptyPath).superBlock.freeInodesCount)
     }
+
+    /// Formats an image, runs `body` on the formatter and returns a reader over the finished image.
+    private func finishedImage(_ body: (EXT4.Formatter) throws -> Void) throws -> (reader: EXT4.EXT4Reader, path: FilePath) {
+        let path = FilePath(
+            FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: false))
+        let fmt = try EXT4.Formatter(path, minDiskSize: 32.kib())
+        try body(fmt)
+        try fmt.close()
+        return (try EXT4.EXT4Reader(blockDevice: path), path)
+    }
+
+    @Test func failedHardlinkKeepsTheTargetLinksCount() throws {
+        let (reader, path) = try finishedImage { fmt in
+            try fmt.create(path: "/original", mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: nil)
+            try fmt.create(path: "/file", mode: EXT4.Inode.Mode(.S_IFREG, 0o644), buf: nil)
+            // /file isn't a directory, so the parent of the new link can't be created.
+            #expect(throws: EXT4.Formatter.Error.notDirectory(FilePath("/file"))) {
+                try fmt.link(link: "/file/hardlink", target: "/original")
+            }
+        }
+        defer { try? FileManager.default.removeItem(at: path.url) }
+
+        #expect(try reader.stat("/original").inode.linksCount == 1)
+    }
+
+    @Test func relinkingAnExistingNameKeepsTheLinksCount() throws {
+        let (reader, path) = try finishedImage { fmt in
+            try fmt.create(path: "/original", mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: nil)
+            try fmt.link(link: "/hardlink", target: "/original")
+            try fmt.link(link: "/hardlink", target: "/original")
+            // A name linked to itself must not free the inode, even when it is the only name.
+            try fmt.create(path: "/single", mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: nil)
+            try fmt.link(link: "/single", target: "/single")
+        }
+        defer { try? FileManager.default.removeItem(at: path.url) }
+
+        #expect(try reader.stat("/original").inode.linksCount == 2)
+        let single = try reader.stat("/single")
+        #expect(single.inode.mode.isReg())
+        #expect(single.inode.linksCount == 1)
+    }
 }
