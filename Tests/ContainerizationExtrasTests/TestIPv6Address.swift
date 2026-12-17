@@ -17,7 +17,7 @@
 import Foundation
 import Testing
 
-@testable import ContainerizationExtras
+@testable import CoreNetwork
 
 @Suite("IPv6 Address Tests")
 struct IPv6AddressTests {

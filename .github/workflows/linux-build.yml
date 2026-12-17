@@ -58,3 +58,17 @@ jobs:
 
       - name: Run unit tests
         run: swift test --disable-automatic-resolution -Xswiftc -warnings-as-errors
+        env:
+          ENABLE_REGISTRY_TESTS: "1"
+
+      - name: Build ContainerizationCore
+        run: make core
+
+      - name: Test ContainerizationCore
+        run: make core-test
+
+      - name: Build ContainerizationCore (musl)
+        run: make core-musl
+
+      - name: Check ContainerizationCore dependencies
+        run: make core-check-deps

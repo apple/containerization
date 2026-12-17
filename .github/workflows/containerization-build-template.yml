@@ -116,6 +116,12 @@ jobs:
         env:
           BUILD_CONFIGURATION: ${{ inputs.release && 'release' || 'debug' }}
 
+      - name: Build and test ContainerizationCore
+        run: |
+          make core core-test core-check-deps
+        env:
+          BUILD_CONFIGURATION: ${{ inputs.release && 'release' || 'debug' }}
+
       - name: Download guest initfs
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
         with:
@@ -133,6 +139,7 @@ jobs:
           make fetch-default-kernel
           make test integration
         env:
+          ENABLE_REGISTRY_TESTS: "1"
           REGISTRY_TOKEN: ${{ github.token }}
           REGISTRY_USERNAME: ${{ github.actor }}
 
