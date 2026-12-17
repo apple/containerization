@@ -52,6 +52,7 @@ public func withUnsafeLittleEndianBuffer<T>(
 extension UnsafeRawBufferPointer {
     // loads littleEndian raw data, converts it native endian format and calls UnsafeRawBufferPointer.load
     public func loadLittleEndian<T>(as type: T.Type) -> T {
+        precondition(self.count >= MemoryLayout<T>.size, "loadLittleEndian out of bounds")
         switch Endian {
         case .little:
             return self.load(as: T.self)
