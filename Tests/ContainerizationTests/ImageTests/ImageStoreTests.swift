@@ -137,7 +137,7 @@ public class ImageStoreTests: ContainsAuth {
         "cf9289c9a9cb3e926973c9d9668bf8faa5ec559157e03b4710324220e70da360",
     ]
 
-    private func extractScratch(removing digests: [String]) throws -> URL {
+    static func extractScratch(removing digests: [String] = []) throws -> URL {
         let tempDir = FileManager.default.uniqueTemporaryDirectory()
         let tarPath = Foundation.Bundle.module.url(forResource: "scratch", withExtension: "tar")!
         let reader = try ArchiveReader(format: .pax, filter: .none, file: tarPath)
@@ -151,7 +151,7 @@ public class ImageStoreTests: ContainsAuth {
 
     @Test func testLoadIndexWithAbsentPlatformManifests() async throws {
         // Mimic an archive saved for a single platform, but that still carries the full index.
-        let tempDir = try extractScratch(removing: [Self.scratchAmd64Manifest] + Self.scratchAttestationManifests)
+        let tempDir = try Self.extractScratch(removing: [Self.scratchAmd64Manifest] + Self.scratchAttestationManifests)
         defer {
             try? FileManager.default.removeItem(at: tempDir)
         }
@@ -168,7 +168,7 @@ public class ImageStoreTests: ContainsAuth {
     }
 
     @Test func testLoadIndexWithNoPresentPlatformManifests() async throws {
-        let tempDir = try extractScratch(removing: [Self.scratchArm64Manifest, Self.scratchAmd64Manifest] + Self.scratchAttestationManifests)
+        let tempDir = try Self.extractScratch(removing: [Self.scratchArm64Manifest, Self.scratchAmd64Manifest] + Self.scratchAttestationManifests)
         defer {
             try? FileManager.default.removeItem(at: tempDir)
         }
@@ -183,7 +183,7 @@ public class ImageStoreTests: ContainsAuth {
     }
 
     @Test func testLoadAsReferenceIgnoresTheLayoutsName() async throws {
-        let tempDir = try extractScratch(removing: [])
+        let tempDir = try Self.extractScratch()
         defer {
             try? FileManager.default.removeItem(at: tempDir)
         }
@@ -203,7 +203,7 @@ public class ImageStoreTests: ContainsAuth {
     }
 
     @Test func testLoadAsReferenceRejectsALayoutWithMoreThanOneImage() async throws {
-        let tempDir = try extractScratch(removing: [])
+        let tempDir = try Self.extractScratch()
         defer {
             try? FileManager.default.removeItem(at: tempDir)
         }
@@ -221,7 +221,7 @@ public class ImageStoreTests: ContainsAuth {
 
     @Test func testLoadAsReferenceTakesNoContentFromTheStore() async throws {
         // The store holds the image's layer, from an image loaded before.
-        let full = try extractScratch(removing: [])
+        let full = try Self.extractScratch()
         defer {
             try? FileManager.default.removeItem(at: full)
         }
@@ -229,7 +229,7 @@ public class ImageStoreTests: ContainsAuth {
 
         // A layout that names the layer without holding it cannot have the store fill it in.
         let layer = "530a471644602a73c05568aa468506f7a630f6c0a0e43e9052f1f4469d8241cf"
-        let partial = try extractScratch(removing: [layer])
+        let partial = try Self.extractScratch(removing: [layer])
         defer {
             try? FileManager.default.removeItem(at: partial)
         }
@@ -238,6 +238,56 @@ public class ImageStoreTests: ContainsAuth {
             _ = try await self.store.load(from: partial, as: "registry.local/chosen:1", platform: arm64)
         }
         #expect(try await self.store.getOrNil(reference: "registry.local/chosen:1") == nil)
+    }
+
+    @Test func testLoadAsReferenceRejectsALayerThatDoesNotMatchItsDigest() async throws {
+        let layout = FileManager.default.uniqueTemporaryDirectory(create: true)
+        defer {
+            try? FileManager.default.removeItem(at: layout)
+        }
+        let blobs = layout.appending(path: "blobs/sha256")
+        try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+        let writer = try ContentWriter(for: blobs)
+        // Larger than 1 MiB, so the load copies the layer file instead of reading it into memory.
+        let layer = try writer.write(Data(repeating: 1, count: Int(2.mib())))
+        let rootfs = ContainerizationOCI.Rootfs(type: "layers", diffIDs: [layer.digest.digestString])
+        let config = try writer.create(from: ContainerizationOCI.Image(architecture: "arm64", os: "linux", rootfs: rootfs))
+        let manifest = try writer.create(
+            from: Manifest(
+                config: Descriptor(mediaType: MediaTypes.imageConfig, digest: config.digest.digestString, size: config.size),
+                layers: [Descriptor(mediaType: MediaTypes.imageLayer, digest: layer.digest.digestString, size: layer.size)]))
+        let platform = ContainerizationOCI.Platform(arch: "arm64", os: "linux")
+        let index = try writer.create(
+            from: Index(manifests: [Descriptor(mediaType: MediaTypes.imageManifest, digest: manifest.digest.digestString, size: manifest.size, platform: platform)]))
+        try LocalOCILayoutClient(root: layout).createOCILayoutStructure(
+            directory: layout, manifests: [Descriptor(mediaType: MediaTypes.index, digest: index.digest.digestString, size: index.size)])
+        _ = try await self.store.load(from: layout, as: "registry.local/intact:1")
+
+        try Data(repeating: 2, count: Int(2.mib())).write(to: blobs.appending(path: layer.digest.encoded))
+        await #expect(throws: ContainerizationError.self) {
+            _ = try await self.store.load(from: layout, as: "registry.local/tampered:1")
+        }
+        #expect(try await self.store.getOrNil(reference: "registry.local/tampered:1") == nil)
+    }
+
+    @Test func testKernelAndInitImagesStoreTheirContent() async throws {
+        let source = FileManager.default.uniqueTemporaryDirectory(create: true)
+        defer {
+            try? FileManager.default.removeItem(at: source)
+        }
+        let binary = source.appending(path: "vmlinux")
+        try Data("kernel".utf8).write(to: binary)
+
+        let kernelImage = try await KernelImage.create(
+            reference: "registry.local/kernel:1", binaries: [Kernel(path: binary, platform: .linuxArm)], imageStore: self.store, contentStore: self.store.contentStore)
+        let kernel = try await kernelImage.kernel(for: .linuxArm)
+        #expect(try Data(contentsOf: kernel.path) == Data("kernel".utf8))
+
+        let initImage = try await InitImage.create(
+            reference: "registry.local/init:1", rootfs: binary, platform: ContainerizationOCI.Platform(arch: "arm64", os: "linux"), imageStore: self.store,
+            contentStore: self.store.contentStore)
+        #expect(try await initImage.image.index().manifests.count == 1)
+        #expect(try await self.store.list().map(\.reference).sorted() == ["registry.local/init:1", "registry.local/kernel:1"])
     }
 
     @Test func testGetOrNilMissingReference() async throws {

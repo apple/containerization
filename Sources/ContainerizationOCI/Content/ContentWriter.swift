@@ -71,7 +71,8 @@ public class ContentWriter {
 
     /// Copies `url` to an exact caller-specified `destination`, refusing to
     /// follow a symlink at `url` and requiring it to be a regular file.
-    /// Fails if `destination` already exists.
+    /// Fails if `destination` already exists. On macOS, if both paths are on one APFS volume, the
+    /// copy is a clone that shares the source's blocks instead of writing them again.
     /// - Parameters:
     ///   - url: The URL to read the data from.
     ///   - destination: The exact URL to write the copied content to.
@@ -93,6 +94,23 @@ public class ContentWriter {
         }
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw ContainerizationError(.internalError, message: "refusing to copy non-regular file at \(url.path)")
+        }
+
+        if Self.clone(sourceFD, to: destination) {
+            // A clone keeps the source's mode, which may not let its owner read it. If the mode cannot
+            // be set, the copy below runs instead.
+            if chmod(destination.path, 0o644) == 0 {
+                // The digest comes from the clone, not the source, so it describes the bytes at
+                // `destination` even if the source changes later.
+                do {
+                    let clone = try LocalContent(path: destination)
+                    return (Int64(try clone.size()), try clone.digest())
+                } catch {
+                    try? FileManager.default.removeItem(at: destination)
+                    throw error
+                }
+            }
+            try? FileManager.default.removeItem(at: destination)
         }
 
         let destFD = Foundation.open(destination.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
@@ -141,6 +159,16 @@ public class ContentWriter {
         close(destFD)
 
         return (totalSize, hasher.finalize())
+    }
+
+    /// Clones the open regular file `source` to `destination`, which must not exist. Returns `false`
+    /// if the clone fails, for example across volumes, on a file system without clones, or on Linux.
+    package static func clone(_ source: Int32, to destination: URL) -> Bool {
+        #if os(macOS)
+        fclonefileat(source, AT_FDCWD, destination.path, UInt32(CLONE_NOOWNERCOPY)) == 0
+        #else
+        false
+        #endif
     }
 
     /// Encodes the passed in type as a JSON blob and writes it to the base path.
