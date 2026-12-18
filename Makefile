@@ -186,14 +186,14 @@ linux-image:
 linux-build: LIBC ?= musl
 linux-build:
 ifeq ($(LIBC),all)
-	$(call linux_run,make containerization && make -C vminitd LIBC=glibc && make -C vminitd LIBC=musl && make init)
+	$(call linux_run,make containerization && make core core-musl && make -C vminitd LIBC=glibc && make -C vminitd LIBC=musl && make init)
 else
-	$(call linux_run,make containerization && make -C vminitd LIBC=$(LIBC) && make init)
+	$(call linux_run,make containerization && make core core-musl && make -C vminitd LIBC=$(LIBC) && make init)
 endif
 
 .PHONY: linux-test
 linux-test:
-	$(call linux_run,swift test $(SWIFT_CONFIGURATION) --scratch-path $(LINUX_SCRATCH_ROOT)/build-containerization $(linux_test_filter))
+	$(call linux_run,swift test $(SWIFT_CONFIGURATION) --scratch-path $(LINUX_SCRATCH_ROOT)/build-containerization $(linux_test_filter) && make core-test)
 
 .PHONY: fetch-cloud-hypervisor-source
 # Clone cloud-hypervisor at $(CLOUD_HYPERVISOR_VERSION) into
@@ -420,6 +420,36 @@ vminitd:
 	@$(VMINITD_BUILD_CMD)
 endif
 
+CORE_MAKE = "$(MAKE)" -C ContainerizationCore BUILD_CONFIGURATION=$(BUILD_CONFIGURATION) WARNINGS_AS_ERRORS=$(WARNINGS_AS_ERRORS)
+
+.PHONY: core
+core:
+	@$(CORE_MAKE)
+
+.PHONY: core-test
+core-test:
+	@$(CORE_MAKE) test
+
+.PHONY: core-musl
+core-musl:
+	@$(CORE_MAKE) musl
+
+# Runs the dependency allowlist check on ContainerizationCore, then on the
+# fixtures under scripts/testdata/core-deps: pass must pass, fail-* must fail.
+.PHONY: core-check-deps
+core-check-deps:
+	@./scripts/check-core-deps.sh ContainerizationCore
+	@if ! ./scripts/check-core-deps.sh scripts/testdata/core-deps/pass > /dev/null; then \
+		echo "check-core-deps.sh rejected scripts/testdata/core-deps/pass"; \
+		exit 1; \
+	fi
+	@for fixture in scripts/testdata/core-deps/fail-*; do \
+		if ./scripts/check-core-deps.sh "$$fixture" > /dev/null 2>&1; then \
+			echo "check-core-deps.sh accepted $$fixture"; \
+			exit 1; \
+		fi; \
+	done
+
 .PHONY: update-libarchive-source
 update-libarchive-source:
 	@echo Updating the libarchive source files...
@@ -517,7 +547,7 @@ fetch-runc:
 	@mv $(RUNC_BIN).tmp $(RUNC_BIN)
 
 .PHONY: check
-check: swift-fmt-check check-licenses
+check: swift-fmt-check check-licenses core-check-deps
 
 .PHONY: fmt
 fmt: swift-fmt update-licenses
@@ -587,3 +617,4 @@ clean: cleanlinux
 	@rm -rf $(COV_REPORT_DIR)
 	@$(SWIFT) package clean
 	@"$(MAKE)" -C vminitd clean
+	@"$(MAKE)" -C ContainerizationCore clean

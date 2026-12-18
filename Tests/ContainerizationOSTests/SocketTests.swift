@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import CShim
+import CoreShim
 import Foundation
 import Testing
 

@@ -16,8 +16,8 @@
 
 import ArgumentParser
 import Cgroup
-import ContainerizationOCI
 import ContainerizationOS
+import CoreOCI
 import FoundationEssentials
 import LCShim
 import SystemPackage
@@ -39,9 +39,9 @@ struct RunCommand: ParsableCommand {
 
     mutating func run() throws {
         do {
-            let spec: ContainerizationOCI.Spec
+            let spec: CoreOCI.Spec
             do {
-                let bundle = try ContainerizationOCI.Bundle.load(path: URL(filePath: bundlePath))
+                let bundle = try CoreOCI.Bundle.load(path: URL(filePath: bundlePath))
                 spec = try bundle.loadConfig()
             } catch {
                 throw App.Failure(message: "failed to load OCI bundle at \(bundlePath): \(error)")
@@ -54,8 +54,8 @@ struct RunCommand: ParsableCommand {
     }
 
     private func childRootSetup(
-        rootfs: ContainerizationOCI.Root,
-        mounts: [ContainerizationOCI.Mount]
+        rootfs: CoreOCI.Root,
+        mounts: [CoreOCI.Mount]
     ) throws {
         // setup rootfs
         try prepareRoot(rootfs: rootfs.path)
@@ -157,7 +157,7 @@ struct RunCommand: ParsableCommand {
     }
 
     private func childSetup(
-        spec: ContainerizationOCI.Spec,
+        spec: CoreOCI.Spec,
         ackPipe: FileDescriptor,
         syncPipe: FileDescriptor
     ) throws {
@@ -266,7 +266,7 @@ struct RunCommand: ParsableCommand {
         try App.setRLimits(rlimits: process.rlimits)
 
         // Prepare capabilities (before user change)
-        let preparedCaps = try App.prepareCapabilities(capabilities: process.capabilities ?? ContainerizationOCI.LinuxCapabilities())
+        let preparedCaps = try App.prepareCapabilities(capabilities: process.capabilities ?? CoreOCI.LinuxCapabilities())
 
         // Change stdio to be owned by the requested user.
         try App.fixStdioPerms(user: process.user)
@@ -284,11 +284,11 @@ struct RunCommand: ParsableCommand {
         try App.exec(process: process, currentEnv: process.env)
     }
 
-    private func setupNamespaces(namespaces: [ContainerizationOCI.LinuxNamespace]?) throws -> Int32 {
+    private func setupNamespaces(namespaces: [CoreOCI.LinuxNamespace]?) throws -> Int32 {
         var unshareFlags: Int32 = 0
 
         // Map namespace types to their corresponding CLONE flags
-        let nsTypeToFlag: [ContainerizationOCI.LinuxNamespaceType: Int32] = [
+        let nsTypeToFlag: [CoreOCI.LinuxNamespaceType: Int32] = [
             .pid: CLONE_NEWPID,
             .mount: CLONE_NEWNS,
             .uts: CLONE_NEWUTS,
@@ -324,7 +324,7 @@ struct RunCommand: ParsableCommand {
         return unshareFlags
     }
 
-    private func execInNamespace(spec: ContainerizationOCI.Spec) throws {
+    private func execInNamespace(spec: CoreOCI.Spec) throws {
         let syncPipe = FileDescriptor(rawValue: 3)
         let ackPipe = FileDescriptor(rawValue: 4)
 
@@ -348,7 +348,7 @@ struct RunCommand: ParsableCommand {
             if let linux = spec.linux {
                 let cgroupPath = linux.cgroupsPath
                 if !cgroupPath.isEmpty {
-                    let cgroupManager = try Cgroup2Manager.load(group: URL(filePath: cgroupPath))
+                    let cgroupManager = try Cgroup2Manager.load(group: FilePath(cgroupPath))
 
                     if let resources = linux.resources {
                         try cgroupManager.applyResources(resources: resources)
@@ -366,7 +366,7 @@ struct RunCommand: ParsableCommand {
         }
     }
 
-    private func mountRootfs(rootfs: String, mounts: [ContainerizationOCI.Mount]) throws {
+    private func mountRootfs(rootfs: String, mounts: [CoreOCI.Mount]) throws {
         let containerMount = ContainerMount(rootfs: rootfs, mounts: mounts)
         try containerMount.mountToRootfs()
         try containerMount.configureConsole()

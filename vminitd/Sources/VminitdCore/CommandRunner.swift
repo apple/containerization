@@ -48,7 +48,10 @@ struct DirectCommandRunner: CommandRunner {
     }
 }
 
-final class ReaperCommandRunner: CommandRunner, Sendable {
+package final class ReaperCommandRunner: CommandRunner, Sendable {
+    /// The runner every runc invocation uses; `Initd.serve` feeds it `ProcessReaper` exits.
+    package static let shared = ReaperCommandRunner()
+
     private struct Subscriber {
         let continuation: AsyncStream<(pid: pid_t, status: Int32)>.Continuation
         let stream: AsyncStream<(pid: pid_t, status: Int32)>
@@ -96,7 +99,7 @@ final class ReaperCommandRunner: CommandRunner, Sendable {
     }
 
     /// Broadcast exit to all subscribers
-    func notifyExit(pid: pid_t, status: Int32) {
+    package func notifyExit(pid: pid_t, status: Int32) {
         subscribers.withLock { subscribers in
             for subscriber in subscribers.values {
                 subscriber.continuation.yield((pid, status))

@@ -14,8 +14,8 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import ContainerizationOCI
 import ContainerizationOS
+import CoreOCI
 import FoundationEssentials
 
 #if canImport(Musl)
@@ -25,10 +25,10 @@ import Glibc
 #endif
 
 struct ContainerMount {
-    private let mounts: [ContainerizationOCI.Mount]
+    private let mounts: [CoreOCI.Mount]
     private let rootfs: String
 
-    init(rootfs: String, mounts: [ContainerizationOCI.Mount]) {
+    init(rootfs: String, mounts: [CoreOCI.Mount]) {
         self.rootfs = rootfs
         self.mounts = mounts
     }
@@ -51,7 +51,7 @@ struct ContainerMount {
     }
 }
 
-extension ContainerizationOCI.Mount {
+extension CoreOCI.Mount {
     func toOSMount() -> ContainerizationOS.Mount {
         ContainerizationOS.Mount(
             type: self.type,

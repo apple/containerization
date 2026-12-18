@@ -20,9 +20,9 @@
 /// namespace.
 
 import ArgumentParser
-import ContainerizationError
-import ContainerizationOCI
 import ContainerizationOS
+import CoreError
+import CoreOCI
 import FoundationEssentials
 import LCShim
 import Logging
@@ -69,7 +69,7 @@ extension App {
         }
     }
 
-    static func exec(process: ContainerizationOCI.Process, currentEnv: [String]? = nil) throws {
+    static func exec(process: CoreOCI.Process, currentEnv: [String]? = nil) throws {
         guard !process.args.isEmpty else {
             throw App.Errno(stage: "exec", info: "process args cannot be empty")
         }
@@ -121,7 +121,7 @@ extension App {
         fatalError("execvpe failed")
     }
 
-    static func setPermissions(user: ContainerizationOCI.User) throws {
+    static func setPermissions(user: CoreOCI.User) throws {
         if user.additionalGids.count > 0 {
             guard unsafe setgroups(user.additionalGids.count, user.additionalGids) == 0 else {
                 throw App.Errno(stage: "setgroups()")
@@ -138,7 +138,7 @@ extension App {
         }
     }
 
-    static func fixStdioPerms(user: ContainerizationOCI.User) throws {
+    static func fixStdioPerms(user: CoreOCI.User) throws {
         for i in 0...2 {
             var fdStat = stat()
             try withUnsafeMutablePointer(to: &fdStat) { pointer in
@@ -156,7 +156,7 @@ extension App {
         }
     }
 
-    static func setRLimits(rlimits: [ContainerizationOCI.POSIXRlimit]) throws {
+    static func setRLimits(rlimits: [CoreOCI.POSIXRlimit]) throws {
         for rl in rlimits {
             let resource: Int32
             switch rl.type {
@@ -202,7 +202,7 @@ extension App {
         }
     }
 
-    static func prepareCapabilities(capabilities: ContainerizationOCI.LinuxCapabilities) throws -> ContainerizationOS.LinuxCapabilities? {
+    static func prepareCapabilities(capabilities: CoreOCI.LinuxCapabilities) throws -> ContainerizationOS.LinuxCapabilities? {
         // Create capabilities instance from OCI config
         var caps = ContainerizationOS.LinuxCapabilities()
 
@@ -247,7 +247,7 @@ extension App {
         try? caps.apply(kind: [.ambs])
     }
 
-    static func setNoNewPrivileges(process: ContainerizationOCI.Process) throws {
+    static func setNoNewPrivileges(process: CoreOCI.Process) throws {
         guard process.noNewPrivileges else { return }
         guard CZ_prctl_set_no_new_privs() == 0 else {
             throw App.Errno(stage: "prctl(PR_SET_NO_NEW_PRIVS)")
