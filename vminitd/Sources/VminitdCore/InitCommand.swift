@@ -18,7 +18,7 @@
 
 import ArgumentParser
 import ContainerizationOS
-import LCShim
+import CoreShim
 
 #if canImport(Musl)
 import Musl

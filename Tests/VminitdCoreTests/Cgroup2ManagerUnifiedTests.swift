@@ -16,10 +16,10 @@
 
 #if os(Linux)
 
-import Cgroup
-import ContainerizationOCI
-import SystemPackage
+import CoreCgroup
+import CoreOCI
 import Foundation
+import SystemPackage
 import Testing
 
 #if canImport(Musl)
@@ -110,12 +110,12 @@ struct Cgroup2ManagerUnifiedTests {
     /// The spec goes from the host as JSON, the guest decodes it, and the bundle encodes it
     /// again, so `unified` must survive both steps under its OCI key.
     @Test func runcBundleCarriesUnified() throws {
-        var hostSpec = ContainerizationOCI.Spec(linux: Linux(resources: LinuxResources(memory: LinuxMemory(limit: 1024))))
+        var hostSpec = CoreOCI.Spec(linux: Linux(resources: LinuxResources(memory: LinuxMemory(limit: 1024))))
         hostSpec.linux?.resources?.unified = ["memory.oom.group": "1"]
-        let guestSpec = try JSONDecoder().decode(ContainerizationOCI.Spec.self, from: try JSONEncoder().encode(hostSpec))
+        let guestSpec = try JSONDecoder().decode(CoreOCI.Spec.self, from: try JSONEncoder().encode(hostSpec))
         let path = FileManager.default.temporaryDirectory.appending(path: "cg2-unified-bundle-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: path) }
-        let bundle = try ContainerizationOCI.Bundle.create(path: path, spec: guestSpec)
+        let bundle = try CoreOCI.Bundle.create(path: path, spec: guestSpec)
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: bundle.configPath)) as? [String: Any]
         let linux = json?["linux"] as? [String: Any]
         let resources = linux?["resources"] as? [String: Any]

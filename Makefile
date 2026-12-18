@@ -420,6 +420,18 @@ vminitd:
 	@$(VMINITD_BUILD_CMD)
 endif
 
+# vmexec alone, built in ContainerizationCore and installed to vminitd/bin/vmexec.
+VMEXEC_BUILD_CMD = make -C ContainerizationCore vmexec BUILD_CONFIGURATION=$(BUILD_CONFIGURATION) WARNINGS_AS_ERRORS=$(WARNINGS_AS_ERRORS)
+
+.PHONY: vmexec
+ifeq ($(UNAME_S),Darwin)
+vmexec:
+	$(call linux_run,$(VMEXEC_BUILD_CMD))
+else
+vmexec:
+	@$(VMEXEC_BUILD_CMD)
+endif
+
 CORE_MAKE = "$(MAKE)" -C ContainerizationCore BUILD_CONFIGURATION=$(BUILD_CONFIGURATION) WARNINGS_AS_ERRORS=$(WARNINGS_AS_ERRORS)
 
 .PHONY: core

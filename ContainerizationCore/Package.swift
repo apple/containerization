@@ -29,6 +29,7 @@ let package = Package(
         .library(name: "CoreNetwork", targets: ["CoreNetwork"]),
         .library(name: "CoreOCI", targets: ["CoreOCI"]),
         .library(name: "CoreNetlink", targets: ["CoreNetlink"]),
+        .executable(name: "vmexec", targets: ["vmexec"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-log.git", from: "1.10.1"),
@@ -63,6 +64,7 @@ let package = Package(
             dependencies: [
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "SystemPackage", package: "swift-system"),
+                "CoreOCI",
                 "CoreSystem",
                 "CoreShim",
             ],
@@ -91,6 +93,18 @@ let package = Package(
                 .product(name: "Logging", package: "swift-log"),
                 "CoreNetwork",
             ]
+        ),
+        .executableTarget(
+            name: "vmexec",
+            dependencies: [
+                .product(name: "SystemPackage", package: "swift-system"),
+                "CoreCgroup",
+                "CoreError",
+                "CoreOCI",
+                "CoreSystem",
+                "CoreShim",
+            ],
+            swiftSettings: [.strictMemorySafety()]
         ),
         .testTarget(
             name: "CoreSystemTests",

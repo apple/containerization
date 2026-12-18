@@ -77,14 +77,14 @@ INSTALL_DIR ?= ./bin
 
 .PHONY: all
 all:
-	@echo Building vminitd and vmexec...
+	@echo Building vminitd...
 	@mkdir -p $(INSTALL_DIR)
 	@rm -f $(INSTALL_DIR)/vminitd
-	@rm -f $(INSTALL_DIR)/vmexec
 	@$(SWIFT) --version
 	@$(SWIFT) build -c $(BUILD_CONFIGURATION) $(SWIFT_CONFIGURATION)
 	@install "$(BUILD_BIN_DIR)/vminitd" $(INSTALL_DIR)/
-	@install "$(BUILD_BIN_DIR)/vmexec" $(INSTALL_DIR)/
+	@"$(MAKE)" -C ../ContainerizationCore vmexec LIBC=$(LIBC) MUSL_ARCH=$(MUSL_ARCH) BUILD_CONFIGURATION=$(BUILD_CONFIGURATION) \
+		WARNINGS_AS_ERRORS=$(WARNINGS_AS_ERRORS) INSTALL_DIR=$(abspath $(INSTALL_DIR)) SCRATCH_ROOT=$(SCRATCH_ROOT)
 
 .PHONY: linux-sdk
 # Installs the Static Linux SDK into the active Swift toolchain. Used inside

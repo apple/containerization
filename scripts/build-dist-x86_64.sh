@@ -120,9 +120,9 @@ mkdir -p "${DIST_DIR}"
 NEED_VMINITD=1
 if [ "${REBUILD_VMINITD:-0}" != "1" ] \
     && [ -x "${DIST_DIR}/vminitd" ] && [ -x "${DIST_DIR}/vmexec" ] \
-    && [ -z "$(find vminitd/Sources vminitd/Package.swift ContainerizationCore/Sources \
+    && [ -z "$(find vminitd/Sources vminitd/Package.swift ContainerizationCore/Sources ContainerizationCore/Package.swift \
         -newer "${DIST_DIR}/vminitd" -print -quit 2>/dev/null)" ] \
-    && [ -z "$(find vminitd/Sources vminitd/Package.swift ContainerizationCore/Sources \
+    && [ -z "$(find vminitd/Sources vminitd/Package.swift ContainerizationCore/Sources ContainerizationCore/Package.swift \
         -newer "${DIST_DIR}/vmexec" -print -quit 2>/dev/null)" ]; then
     NEED_VMINITD=0
 fi
