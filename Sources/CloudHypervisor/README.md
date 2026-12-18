@@ -5,32 +5,45 @@ A standalone Swift library for driving the [cloud-hypervisor](https://github.com
 ## Dependencies
 
 - [swift-nio](https://github.com/apple/swift-nio): `NIOCore`, `NIOPosix`, `NIOHTTP1`, `NIOConcurrencyHelpers`
+- [async-http-client](https://github.com/swift-server/async-http-client): `AsyncHTTPClient`
 - [swift-log](https://github.com/apple/swift-log): `Logging`
 
 There are no transitive dependencies on any other `containerization` library types.
 
 ## Usage
 
+Set the socket and kernel paths for your cloud-hypervisor instance.
+
 ```swift
 import CloudHypervisor
+import Foundation
 
 let client = try CloudHypervisor.Client(
     socketPath: URL(filePath: "/tmp/ch-foo/api.sock")
 )
 
-try await client.vmmPing()
-try await client.vmCreate(VmConfig(/* ... */))
+_ = try await client.vmmPing()
+let config = CloudHypervisor.VmConfig(
+    cpus: .init(bootVcpus: 1, maxVcpus: 1),
+    memory: .init(size: 512 * 1024 * 1024),
+    payload: .init(kernel: "/path/to/vmlinux"),
+    console: .init(mode: .Off),
+    serial: .init(mode: .Off)
+)
+try await client.vmCreate(config)
 try await client.vmBoot()
+
+try await client.shutdown()
 ```
 
-### Full example with shared event loop group
+### Example with a shared event loop group
 
 ```swift
 import CloudHypervisor
+import Foundation
 import NIOPosix
 
 let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
-defer { try? group.syncShutdownGracefully() }
 
 let client = try CloudHypervisor.Client(
     socketPath: URL(filePath: "/run/ch/vm0.sock"),
@@ -39,6 +52,9 @@ let client = try CloudHypervisor.Client(
 
 let info = try await client.vmInfo()
 print(info.state)
+
+try await client.shutdown()
+try await group.shutdownGracefully()
 ```
 
 ## Supported Endpoints (v1)
@@ -85,7 +101,9 @@ Non-2xx responses always produce `.http`, never a decode error, so callers can d
 
 `Client` is `Sendable` and all endpoint methods are `async throws`. Each call opens a fresh TCP-over-UDS connection to cloud-hypervisor and closes it when the response is complete.
 
-By default the client creates and owns a `MultiThreadedEventLoopGroup` and shuts it down in `deinit`. If you already have an event loop group (e.g. from NIO or another library), pass it via the `eventLoopGroup:` parameter — in that case the client does **not** shut the group down on `deinit`, leaving lifecycle management to the caller.
+By default the client creates and owns a `MultiThreadedEventLoopGroup`. Call `shutdown()` when you are done with the client: it waits for the underlying HTTP client to shut down before it shuts the group down. `deinit` starts group shutdown without waiting for it to finish.
+
+If you already have an event loop group (e.g. from NIO or another library), pass it via the `eventLoopGroup:` parameter — in that case the client does **not** shut the group down, leaving lifecycle management to the caller. Call `shutdown()` on the client before you shut down the group, including after a request fails.
 
 ## Non-Goals (v1)
 
