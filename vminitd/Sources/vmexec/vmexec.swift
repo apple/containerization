@@ -122,10 +122,11 @@ extension App {
     }
 
     static func setPermissions(user: CoreOCI.User) throws {
-        if user.additionalGids.count > 0 {
-            guard unsafe setgroups(user.additionalGids.count, user.additionalGids) == 0 else {
-                throw App.Errno(stage: "setgroups()")
-            }
+        // Always set the supplementary groups, even when the list is empty, which clears them. Skipping the call
+        // would leave the process with the supplementary groups of whatever launched vmexec. runc's setupUser does
+        // the same. Nothing puts a container in a user namespace, so setgroups is always allowed here.
+        guard unsafe setgroups(user.additionalGids.count, user.additionalGids) == 0 else {
+            throw App.Errno(stage: "setgroups()")
         }
         guard setgid(user.gid) == 0 else {
             throw App.Errno(stage: "setgid()")
