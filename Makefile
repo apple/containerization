@@ -75,7 +75,20 @@ LIBARCHIVE_UPSTREAM_REPO := https://github.com/libarchive/libarchive
 LIBARCHIVE_UPSTREAM_VERSION := v3.7.7
 LIBARCHIVE_LOCAL_DIR := workdir/libarchive
 
-KATA_BINARY_PACKAGE := https://github.com/kata-containers/kata-containers/releases/download/3.17.0/kata-static-3.17.0-arm64.tar.xz
+# Release-asset name of the host architecture (kata, runc).
+GOARCH := $(if $(filter $(KERNEL_ARCH),arm64),arm64,amd64)
+
+KATA_VERSION := 3.17.0
+KATA_BINARY_PACKAGE := https://github.com/kata-containers/kata-containers/releases/download/$(KATA_VERSION)/kata-static-$(KATA_VERSION)-$(GOARCH).tar.xz
+# The kata kernel to install: Virtualization.framework boots the uncompressed
+# Image on arm64 and only the bzImage on x86_64.
+ifeq ($(KERNEL_ARCH),x86_64)
+KATA_KERNEL := vmlinuz.container
+DEFAULT_KERNEL := vmlinuz-x86_64
+else
+KATA_KERNEL := vmlinux.container
+DEFAULT_KERNEL := vmlinux-$(KERNEL_ARCH)
+endif
 CLOUD_HYPERVISOR_VERSION := v52.0
 CLOUD_HYPERVISOR_REPO := https://github.com/cloud-hypervisor/cloud-hypervisor.git
 CLOUD_HYPERVISOR_URL := https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$(CLOUD_HYPERVISOR_VERSION)/cloud-hypervisor-static-aarch64
@@ -90,14 +103,13 @@ VIRTIOFSD_VERSION := v1.13.3
 VIRTIOFSD_REPO := https://gitlab.com/virtio-fs/virtiofsd.git
 
 RUNC_VERSION := v1.5.1
-RUNC_ASSET_ARCH := $(if $(filter $(KERNEL_ARCH),arm64),arm64,amd64)
-RUNC_URL := https://github.com/opencontainers/runc/releases/download/$(RUNC_VERSION)/runc.$(RUNC_ASSET_ARCH)
+RUNC_URL := https://github.com/opencontainers/runc/releases/download/$(RUNC_VERSION)/runc.$(GOARCH)
 # SHA256 of the pinned static release binaries, from the PGP-signed
 # runc.sha256sum manifest of the $(RUNC_VERSION) release. Bump alongside
 # RUNC_VERSION.
 RUNC_SHA256_arm64 := ca70e7dbd6616ca782a59b5d3ac86909123fdaa9fa3f89dcf29051c70eee7ce9
 RUNC_SHA256_amd64 := 177df879d50c913eb205e898d5c1c05a18f574053c0ce5524c471208eaf06f6f
-RUNC_SHA256 := $(RUNC_SHA256_$(RUNC_ASSET_ARCH))
+RUNC_SHA256 := $(RUNC_SHA256_$(GOARCH))
 # Staged into the initfs at /sbin/runc when present. Opt-in: `make fetch-runc`.
 RUNC_BIN := bin/runc-$(KERNEL_ARCH)
 
@@ -135,21 +147,34 @@ comma := ,
 #       for linux-integration to pass `--kernel kernel/vmlinux-<arch>` so
 #       /dev/kvm is exposed in the dev container's Linux VM (the kata kernel
 #       fetched by `make fetch-default-kernel` does not enable KVM).
-define linux_run
-	@if ! command -v container > /dev/null 2>&1; then \
-		echo "Error: 'container' CLI not found. Install from https://github.com/apple/container"; \
+#
+# LINUX_RUNNER picks where it runs:
+#   container (default) the dev image under apple/container
+#   docker    the dev image under Docker
+LINUX_RUNNER ?= container
+
+linux_run = $(call linux_run_$(LINUX_RUNNER),$(1),$(2))
+
+# docker and container share the dev image, the build volume and the caches.
+LINUX_CLI := $(if $(filter container,$(LINUX_RUNNER)),container,docker)
+LINUX_RUN_FLAGS_docker = $$([ -t 1 ] && echo --tty)
+LINUX_RUN_FLAGS_container = --tty $(1) --memory 16gb --cpus 8
+
+define linux_run_image
+	@if ! command -v $(LINUX_CLI) > /dev/null 2>&1; then \
+		echo "Error: '$(LINUX_CLI)' not found. Install it, or set LINUX_RUNNER to docker or container"; \
 		exit 1; \
 	fi
-	@if ! container image list -q 2>/dev/null | grep -q "$(LINUX_DEV_IMAGE)"; then \
+	@if ! $(LINUX_CLI) image inspect $(LINUX_DEV_IMAGE) > /dev/null 2>&1; then \
 		echo "Building Linux dev container image..."; \
 		$(MAKE) linux-image; \
 	fi
 	@mkdir -p $(ROOT_DIR)/.local/integration-cache
-	@if ! container volume inspect $(LINUX_BUILD_VOLUME) > /dev/null 2>&1; then \
+	@if ! $(LINUX_CLI) volume inspect $(LINUX_BUILD_VOLUME) > /dev/null 2>&1; then \
 		echo "Creating Linux build volume $(LINUX_BUILD_VOLUME)..."; \
-		container volume create $(LINUX_BUILD_VOLUME) > /dev/null; \
+		$(LINUX_CLI) volume create $(LINUX_BUILD_VOLUME) > /dev/null; \
 	fi
-	@container run --tty --rm $(2) --memory 16gb --cpus 8 \
+	@$(LINUX_CLI) run --rm $(call LINUX_RUN_FLAGS_$(LINUX_CLI),$(2)) \
 		--env SCRATCH_ROOT=$(LINUX_SCRATCH_ROOT) \
 		--env XDG_CACHE_HOME=$(LINUX_SHARED_CACHE) \
 		-v $(ROOT_DIR):/workspace \
@@ -158,6 +183,9 @@ define linux_run
 		-w /workspace $(LINUX_DEV_IMAGE) \
 		bash -c "$(1)"
 endef
+linux_run_docker = $(linux_run_image)
+linux_run_container = $(linux_run_image)
+
 
 include Protobuf.Makefile
 .DEFAULT_GOAL := all
@@ -173,7 +201,7 @@ endif
 ifeq ($(UNAME_S),Darwin)
 .PHONY: linux-image
 linux-image:
-	@container build \
+	@$(LINUX_CLI) build \
 		--progress plain \
 		-f images/linux-dev/Dockerfile \
 		--build-arg SWIFT_VERSION=$(SWIFT_VERSION) \
@@ -296,6 +324,10 @@ build-virtiofsd: fetch-virtiofsd
 
 .PHONY: linux-integration
 linux-integration:
+ifeq ($(LINUX_RUNNER),docker)
+	@echo "linux-integration needs /dev/kvm; set LINUX_RUNNER=container"
+	@exit 1
+endif
 ifeq (,$(wildcard bin/cloud-hypervisor))
 	@echo "missing bin/cloud-hypervisor; run 'make fetch-cloud-hypervisor' first"
 	@exit 1
@@ -476,12 +508,12 @@ fetch-default-kernel:
 ifeq (,$(wildcard .local/kata.tar.gz))
 	@curl -SsL -o .local/kata.tar.gz ${KATA_BINARY_PACKAGE}
 endif
-ifeq (,$(wildcard .local/vmlinux-$(KERNEL_ARCH)))
-	@tar -zxf .local/kata.tar.gz -C .local/ --strip-components=1
-	@cp -L .local/opt/kata/share/kata-containers/vmlinux.container .local/vmlinux-$(KERNEL_ARCH)
+ifeq (,$(wildcard .local/$(DEFAULT_KERNEL)))
+	@tar -xf .local/kata.tar.gz -C .local/ --strip-components=1
+	@cp -L .local/opt/kata/share/kata-containers/$(KATA_KERNEL) .local/$(DEFAULT_KERNEL)
 endif
-ifeq (,$(wildcard bin/vmlinux-$(KERNEL_ARCH)))
-	@cp .local/vmlinux-$(KERNEL_ARCH) bin/vmlinux-$(KERNEL_ARCH)
+ifeq (,$(wildcard bin/$(DEFAULT_KERNEL)))
+	@cp .local/$(DEFAULT_KERNEL) bin/$(DEFAULT_KERNEL)
 endif
 
 .PHONY: fetch-cloud-hypervisor
