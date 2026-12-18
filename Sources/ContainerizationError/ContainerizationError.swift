@@ -42,6 +42,8 @@ public struct ContainerizationError: Swift.Error, Sendable {
 
     /// Creates a new error.
     ///
+    /// A code that this version doesn't know becomes ``Code/unknown``. The message is kept.
+    ///
     /// - Parameters:
     ///   - rawCode: The error code value as a String.
     ///   - message: A description of the error.
@@ -116,11 +118,9 @@ extension ContainerizationError {
                 $0[String(describing: $1)] = $1
             }
 
-            let match = values[rawValue]
-            guard let match else {
-                fatalError("invalid code value \(rawValue)")
-            }
-            self.value = match
+            // A code that this version doesn't know, such as one that a newer version added, is `.unknown`.
+            // It must not crash: the code arrives from another process or from storage.
+            self.value = values[rawValue] ?? .unknown
         }
 
         public static var unknown: Self {
