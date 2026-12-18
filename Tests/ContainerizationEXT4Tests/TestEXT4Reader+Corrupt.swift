@@ -354,4 +354,43 @@ struct EXT4ReaderCorruptImageTests {
             _ = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
         }
     }
+
+    @Test
+    func exportRejectsXattrBlockThatEndsInsideItsHeader() throws {
+        let url = try makeImage()
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent("ext4-corrupt-\(UUID().uuidString).tar")
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: archive)
+        }
+
+        // Point the xattr block at the first block past the end of the image, and end the image 2 bytes into that block.
+        // The read of the block returns 2 bytes, which is too short to hold the xattr header.
+        let (inodeOffset, _, blockSize) = try locateHello(in: url)
+        let size = try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64)
+        let field = try #require(MemoryLayout<EXT4.Inode>.offset(of: \.xattrBlockLow))
+        try patch(url, at: inodeOffset + UInt64(field), with: le(UInt32(size / blockSize)))
+        try patch(url, at: size, with: [0xAA, 0xBB])
+
+        let reader = try EXT4.EXT4Reader(blockDevice: FilePath(url.path))
+        #expect(throws: EXT4.FileXattrsState.Error.self) {
+            try reader.export(archive: FilePath(archive.path))
+        }
+    }
+
+    @Test(arguments: [0, 1, 3])
+    func inlineExtendedAttributesRejectShortBuffer(count: Int) {
+        let buffer = [UInt8](repeating: 0, count: count)
+        #expect(throws: EXT4.FileXattrsState.Error.self) {
+            _ = try EXT4.EXT4Reader.readInlineExtendedAttributes(from: buffer)
+        }
+    }
+
+    @Test(arguments: [0, 1, 3])
+    func blockExtendedAttributesRejectShortBuffer(count: Int) {
+        let buffer = [UInt8](repeating: 0, count: count)
+        #expect(throws: EXT4.FileXattrsState.Error.self) {
+            _ = try EXT4.EXT4Reader.readBlockExtendedAttributes(from: buffer)
+        }
+    }
 }
