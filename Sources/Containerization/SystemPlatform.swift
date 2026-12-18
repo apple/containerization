@@ -20,15 +20,45 @@ import ContainerizationOCI
 /// This is primarily used to choose what kind of OCI image to pull from a
 /// registry.
 public struct SystemPlatform: Sendable, Codable {
-    public enum OS: String, CaseIterable, Sendable, Codable {
-        case linux
-        case darwin
+    /// An operating system.
+    ///
+    /// This is a struct and not an enum, so that a value that this version doesn't know, such as an
+    /// operating system that a newer version added, decodes and keeps its raw value instead of failing. It
+    /// encodes as the same string that an enum with the same raw values did.
+    ///
+    /// A `switch` over an `OS` needs a `default` case. Code that takes a value from user input checks it
+    /// against ``allCases``, because any string makes a valid `OS`.
+    public struct OS: RawRepresentable, Hashable, Sendable, Codable, CaseIterable {
+        public let rawValue: String
+
+        public init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        public static let linux = OS(rawValue: "linux")
+        public static let darwin = OS(rawValue: "darwin")
+
+        /// The operating systems that this version knows.
+        public static let allCases: [OS] = [.linux, .darwin]
     }
     public let os: OS
 
-    public enum Architecture: String, CaseIterable, Sendable, Codable {
-        case arm64
-        case amd64
+    /// A CPU architecture.
+    ///
+    /// This is a struct and not an enum, for the same reason as ``OS``. It encodes as the same string that
+    /// an enum with the same raw values did.
+    public struct Architecture: RawRepresentable, Hashable, Sendable, Codable, CaseIterable {
+        public let rawValue: String
+
+        public init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        public static let arm64 = Architecture(rawValue: "arm64")
+        public static let amd64 = Architecture(rawValue: "amd64")
+
+        /// The architectures that this version knows.
+        public static let allCases: [Architecture] = [.arm64, .amd64]
     }
     public let architecture: Architecture
 
