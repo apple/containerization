@@ -756,6 +756,113 @@ extension IntegrationSuite {
         }
     }
 
+    func testContainerPauseResume() async throws {
+        let id = "test-container-pause-resume"
+
+        let bs = try await bootstrap(id)
+
+        var manager = try ContainerManager(vmm: bs.vmm)
+        defer {
+            try? manager.delete(id)
+        }
+
+        // The init prints a tick each second; ticks must keep coming after resume.
+        let ticks = BufferWriter()
+        let container = try await manager.create(
+            id,
+            image: bs.image,
+            rootfs: bs.rootfs
+        ) { config in
+            config.process.arguments = ["/bin/sh", "-c", "while true; do echo tick; sleep 1; done"]
+            config.process.stdout = ticks
+            config.bootLog = bs.bootLog
+        }
+
+        try await container.create()
+        try await container.start()
+        let waiter = Task { try await container.wait() }
+
+        try await Task.sleep(for: .seconds(1))
+        try await container.pause()
+        do {
+            _ = try await container.exec("paused-exec") { config in
+                config.arguments = ["/bin/true"]
+            }
+            throw IntegrationError.assert(msg: "exec on a paused container should fail")
+        } catch let error as ContainerizationError where error.code == .invalidState {}
+
+        try await Task.sleep(for: .seconds(3))
+        try await container.resume()
+
+        // The guest clock stood still while paused; resume must sync it.
+        let buffer = BufferWriter()
+        let exec = try await container.exec("date") { config in
+            config.arguments = ["/bin/date", "+%s"]
+            config.stdout = buffer
+        }
+        try await exec.start()
+        let status = try await exec.wait()
+        try await exec.delete()
+        guard status.exitCode == 0 else {
+            throw IntegrationError.assert(msg: "date status \(status) != 0")
+        }
+        let output = String(data: buffer.data, encoding: .utf8) ?? ""
+        guard let guestTime = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw IntegrationError.assert(msg: "unexpected date output '\(output)'")
+        }
+        let drift = abs(guestTime - Int(Date().timeIntervalSince1970))
+        guard drift <= 2 else {
+            throw IntegrationError.assert(msg: "guest clock is \(drift)s off after resume")
+        }
+
+        _ = try await container.statistics()
+
+        let ticksAtResume = ticks.data.count
+        var waited = 0
+        while ticks.data.count == ticksAtResume {
+            guard waited < 30 else {
+                throw IntegrationError.assert(msg: "init output stopped after resume")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            waited += 1
+        }
+
+        try await container.kill(.kill)
+        let exitStatus = try await waiter.value
+        guard exitStatus.exitCode == 128 + SIGKILL else {
+            throw IntegrationError.assert(msg: "exit status \(exitStatus) != SIGKILL")
+        }
+        try await container.stop()
+    }
+
+    func testContainerStopWhilePaused() async throws {
+        let id = "test-container-stop-while-paused"
+
+        let bs = try await bootstrap(id)
+
+        var manager = try ContainerManager(vmm: bs.vmm)
+        defer {
+            try? manager.delete(id)
+        }
+
+        let container = try await manager.create(
+            id,
+            image: bs.image,
+            rootfs: bs.rootfs
+        ) { config in
+            config.process.arguments = ["/bin/sleep", "1000"]
+            config.bootLog = bs.bootLog
+        }
+
+        try await container.create()
+        try await container.start()
+        let waiter = Task { try await container.wait() }
+
+        try await container.pause()
+        try await container.stop()
+        _ = try? await waiter.value
+    }
+
     func testContainerReuse() async throws {
         let id = "test-container-reuse"
 

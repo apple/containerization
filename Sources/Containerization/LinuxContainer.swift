@@ -305,6 +305,13 @@ public final class LinuxContainer: Container, Sendable {
             self = .errored(error)
         }
 
+        func process(_ operation: String) throws -> LinuxProcess {
+            if case .paused(let state) = self {
+                return state.process
+            }
+            return try startedState(operation).process
+        }
+
         func vm(_ operation: String) throws -> any VirtualMachineInstance {
             switch self {
             case .created(let state):
@@ -1005,6 +1012,28 @@ extension LinuxContainer {
         }
     }
 
+    /// Pause the container by pausing its virtual machine.
+    public func pause() async throws {
+        try await self.state.withLock { state in
+            let startedState = try state.startedState("pause")
+            try await startedState.vm.pause()
+            state = .paused(.init(startedState))
+        }
+    }
+
+    /// Resume a paused container.
+    public func resume() async throws {
+        try await self.state.withLock { state in
+            try await Self.resume(&state)
+        }
+    }
+
+    private static func resume(_ state: inout State) async throws {
+        let pausedState = try state.pausedState("resume")
+        try await pausedState.vm.resume()
+        state = .started(.init(pausedState))
+    }
+
     /// Stop the container from executing. This MUST be called even if wait() has returned
     /// as their are additional resources to free.
     public func stop() async throws {
@@ -1012,6 +1041,11 @@ extension LinuxContainer {
             // Allow stop to be called multiple times.
             if case .stopped = state {
                 return
+            }
+
+            // The guest must run to clean up.
+            if case .paused = state {
+                try await Self.resume(&state)
             }
 
             let vm: any VirtualMachineInstance
@@ -1131,9 +1165,9 @@ extension LinuxContainer {
     @discardableResult
     public func wait(timeoutInSeconds: Int64? = nil) async throws -> ExitStatus {
         let t = try await self.state.withLock {
-            let state = try $0.startedState("wait")
+            let process = try $0.process("wait")
             let t = Task {
-                try await state.process.wait(timeoutInSeconds: timeoutInSeconds)
+                try await process.wait(timeoutInSeconds: timeoutInSeconds)
             }
             return t
         }
