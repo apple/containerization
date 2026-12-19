@@ -582,6 +582,117 @@ struct UnpackProgressTest {
     }
 }
 
+/// A later layer can change a path from a directory to a non-directory, or the reverse.
+/// The new entry replaces the old one (OCI image-spec, "Changeset over existing files").
+struct UnpackTypeChangeTest {
+    private func unpack(_ layers: [(ArchiveWriter) throws -> Void]) async throws -> (EXT4.EXT4Reader, URL) {
+        let tempDir = FileManager.default.uniqueTemporaryDirectory()
+        let fsPath = FilePath(tempDir.appendingPathComponent("typechange.ext4.img", isDirectory: false))
+        let formatter = try EXT4.Formatter(fsPath)
+        for (index, writeLayer) in layers.enumerated() {
+            let layerPath = tempDir.appendingPathComponent("layer\(index).tar.gz", isDirectory: false)
+            let archiver = try ArchiveWriter(
+                configuration: ArchiveWriterConfiguration(format: .paxRestricted, filter: .gzip))
+            try archiver.open(file: layerPath)
+            try writeLayer(archiver)
+            try archiver.finishEncoding()
+            try await formatter.unpack(source: layerPath)
+        }
+        try formatter.close()
+        return (try EXT4.EXT4Reader(blockDevice: fsPath), tempDir)
+    }
+
+    @Test func unpackReplacesDirectoryWithFile() async throws {
+        let payload = Data("hi".utf8)
+        let (reader, tempDir) = try await unpack([
+            { layer in
+                try layer.writeEntry(entry: WriteEntry.dir(path: "/opt", permissions: 0o755), data: nil)
+                try layer.writeEntry(entry: WriteEntry.dir(path: "/opt/tool", permissions: 0o755), data: nil)
+                try layer.writeEntry(entry: WriteEntry.file(path: "/opt/tool/bin", permissions: 0o755), data: nil)
+            },
+            { layer in
+                try layer.writeEntry(
+                    entry: WriteEntry.file(path: "/opt/tool", permissions: 0o644, size: Int64(payload.count)),
+                    data: payload)
+            },
+        ])
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        #expect(try reader.stat("/opt/tool").inode.mode.isReg())
+        #expect(try reader.readFile(at: "/opt/tool") == payload)
+        #expect(!reader.exists("/opt/tool/bin"))
+        // /opt lost its subdirectory, so it's back to two links.
+        #expect(try reader.stat("/opt").inode.linksCount == 2)
+    }
+
+    @Test func unpackReplacesFileWithDirectory() async throws {
+        let (reader, tempDir) = try await unpack([
+            { layer in
+                try layer.writeEntry(entry: WriteEntry.dir(path: "/etc", permissions: 0o755), data: nil)
+                try layer.writeEntry(entry: WriteEntry.file(path: "/etc/conf", permissions: 0o644), data: nil)
+            },
+            { layer in
+                try layer.writeEntry(entry: WriteEntry.dir(path: "/etc/conf", permissions: 0o755), data: nil)
+                try layer.writeEntry(entry: WriteEntry.file(path: "/etc/conf/a", permissions: 0o644), data: nil)
+            },
+        ])
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let conf = try reader.stat("/etc/conf").inode
+        #expect(conf.mode.isDir())
+        #expect(conf.linksCount == 2)
+        #expect(try reader.listDirectory("/etc/conf").contains("a"))
+        // /etc gained a subdirectory.
+        #expect(try reader.stat("/etc").inode.linksCount == 3)
+    }
+
+    @Test func unpackReplacesSymlinkWithDirectory() async throws {
+        let (reader, tempDir) = try await unpack([
+            { layer in
+                try layer.writeEntry(entry: WriteEntry.dir(path: "/usr", permissions: 0o755), data: nil)
+                try layer.writeEntry(entry: WriteEntry.dir(path: "/usr/lib", permissions: 0o755), data: nil)
+                try layer.writeEntry(
+                    entry: WriteEntry.link(path: "/lib", permissions: 0o777, target: "usr/lib"), data: nil)
+            },
+            { layer in
+                try layer.writeEntry(entry: WriteEntry.dir(path: "/lib", permissions: 0o755), data: nil)
+                try layer.writeEntry(entry: WriteEntry.file(path: "/lib/libfoo.so", permissions: 0o644), data: nil)
+            },
+        ])
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let lib = try reader.stat("/lib", followSymlinks: false).inode
+        #expect(lib.mode.isDir())
+        #expect(!lib.mode.isLink())
+        #expect(lib.linksCount == 2)
+        #expect(try reader.listDirectory("/lib").contains("libfoo.so"))
+        #expect(try reader.listDirectory("/usr/lib").isEmpty)
+    }
+
+    @Test func unpackReplacesHardlinkWithDirectory() async throws {
+        let payload = Data("hello".utf8)
+        let (reader, tempDir) = try await unpack([
+            { layer in
+                try layer.writeEntry(
+                    entry: WriteEntry.file(path: "/a", permissions: 0o644, size: Int64(payload.count)),
+                    data: payload)
+                try layer.writeEntry(entry: WriteEntry.hardlink(path: "/b", target: "/a"), data: nil)
+            },
+            { layer in
+                try layer.writeEntry(entry: WriteEntry.dir(path: "/b", permissions: 0o755), data: nil)
+            },
+        ])
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        #expect(try reader.stat("/b").inode.mode.isDir())
+        // The other name keeps the file and its contents, now with one link.
+        let a = try reader.stat("/a").inode
+        #expect(a.mode.isReg())
+        #expect(a.linksCount == 1)
+        #expect(try reader.readFile(at: "/a") == payload)
+    }
+}
+
 extension ContainerizationArchive.WriteEntry {
     static func dir(path: String, permissions: UInt16) -> WriteEntry {
         let entry = WriteEntry()
