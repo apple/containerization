@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <dirent.h>
 #include <limits.h>
 #include <pthread.h>
@@ -99,8 +100,10 @@ void exec_command_attrs_init(struct exec_command_attrs *attrs) {
   attrs->setctty = 0;
   attrs->ctty = 0;
   attrs->mask = 0;
-  attrs->uid = -1;
-  attrs->gid = -1;
+  attrs->has_uid = 0;
+  attrs->uid = 0;
+  attrs->has_gid = 0;
+  attrs->gid = 0;
   attrs->pdeathSignal = 0;
   attrs->setfgpgrp = 0;
 }
@@ -283,15 +286,26 @@ static void child_handler(const int sync_pipes[2], const char *executable,
     goto fail;
   }
 
+  // setgid() and setreuid() leave the supplementary groups alone, so a child
+  // that drops to another user would keep the parent's, root's when the parent
+  // is root. Clear them first, before the ids change and the privilege to do
+  // so is gone. An unprivileged parent can't call setgroups() and has no
+  // privileged groups to give up, so that failure is not an error.
+  if (attrs.has_gid || attrs.has_uid) {
+    if (setgroups(0, NULL) != 0 && (errno != EPERM || geteuid() == 0)) {
+      goto fail;
+    }
+  }
+
   // set gid
-  if (attrs.gid != -1) {
+  if (attrs.has_gid) {
     if (setgid(attrs.gid) != 0) {
       goto fail;
     }
   }
 
   // set uid
-  if (attrs.uid != -1) {
+  if (attrs.has_uid) {
     if (setreuid(attrs.uid, attrs.uid) != 0) {
       goto fail;
     }
