@@ -222,10 +222,20 @@ extension Command {
             }
         }
 
+        // UInt32.max is (uid_t)-1, which the kernel reads as "leave unchanged", so a
+        // child asked to become it would keep the parent's id. It isn't a valid id.
         if let uid = self.attrs.uid {
+            guard uid != UInt32.max else {
+                throw POSIXError(.EINVAL)
+            }
+            attrs.has_uid = 1
             attrs.uid = uid
         }
         if let gid = self.attrs.gid {
+            guard gid != UInt32.max else {
+                throw POSIXError(.EINVAL)
+            }
+            attrs.has_gid = 1
             attrs.gid = gid
         }
 

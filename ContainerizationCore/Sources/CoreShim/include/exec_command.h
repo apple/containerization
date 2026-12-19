@@ -32,9 +32,11 @@ struct exec_command_attrs {
   int ctty;
   /// set the process as session leader
   int setsid;
-  /// set the process user id
+  /// set the process user id to `uid`
+  int has_uid;
   uid_t uid;
-  /// set the process group id
+  /// set the process group id to `gid`
+  int has_gid;
   gid_t gid;
   /// signal mask for the child process
   int mask;
