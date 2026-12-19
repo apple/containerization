@@ -22,16 +22,21 @@ let client = try CloudHypervisor.Client(
     socketPath: URL(filePath: "/tmp/ch-foo/api.sock")
 )
 
-_ = try await client.vmmPing()
-let config = CloudHypervisor.VmConfig(
-    cpus: .init(bootVcpus: 1, maxVcpus: 1),
-    memory: .init(size: 512 * 1024 * 1024),
-    payload: .init(kernel: "/path/to/vmlinux"),
-    console: .init(mode: .Off),
-    serial: .init(mode: .Off)
-)
-try await client.vmCreate(config)
-try await client.vmBoot()
+do {
+    _ = try await client.vmmPing()
+    let config = CloudHypervisor.VmConfig(
+        cpus: .init(bootVcpus: 1, maxVcpus: 1),
+        memory: .init(size: 512 * 1024 * 1024),
+        payload: .init(kernel: "/path/to/vmlinux"),
+        console: .init(mode: .Off),
+        serial: .init(mode: .Off)
+    )
+    try await client.vmCreate(config)
+    try await client.vmBoot()
+} catch {
+    try? await client.shutdown()
+    throw error
+}
 
 try await client.shutdown()
 ```
@@ -45,15 +50,25 @@ import NIOPosix
 
 let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
 
-let client = try CloudHypervisor.Client(
-    socketPath: URL(filePath: "/run/ch/vm0.sock"),
-    eventLoopGroup: group
-)
+do {
+    let client = try CloudHypervisor.Client(
+        socketPath: URL(filePath: "/run/ch/vm0.sock"),
+        eventLoopGroup: group
+    )
 
-let info = try await client.vmInfo()
-print(info.state)
+    do {
+        let info = try await client.vmInfo()
+        print(info.state)
+    } catch {
+        try? await client.shutdown()
+        throw error
+    }
 
-try await client.shutdown()
+    try await client.shutdown()
+} catch {
+    try? await group.shutdownGracefully()
+    throw error
+}
 try await group.shutdownGracefully()
 ```
 
