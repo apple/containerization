@@ -29,6 +29,44 @@ import NIOCore
 import NIOPosix
 import SystemPackage
 
+/// Rejects RPCs from vsock peers other than the host.
+///
+/// vminitd's gRPC API is an unauthenticated root control plane. The listener
+/// binds `VMADDR_CID_ANY` (a guest listener cannot bind `VMADDR_CID_HOST`;
+/// `bind()` fails with `EADDRNOTAVAIL`), so enforce at the RPC layer that the
+/// kernel-reported peer context ID is the host (CID 2). This keeps the
+/// boundary in vminitd even if a guest kernel has a local transport such as
+/// `vsock_loopback` that lets in-guest processes reach the listener.
+struct HostOnlyVsockPeerInterceptor: ServerInterceptor {
+    let log: Logger
+
+    func intercept<Input: Sendable, Output: Sendable>(
+        request: StreamingServerRequest<Input>,
+        context: ServerContext,
+        next:
+            @Sendable (
+                _ request: StreamingServerRequest<Input>,
+                _ context: ServerContext
+            ) async throws -> StreamingServerResponse<Output>
+    ) async throws -> StreamingServerResponse<Output> {
+        guard let posixContext = context.transportSpecific as? HTTP2ServerTransport.Posix.Context else {
+            log.warning("rejecting RPC without a Posix transport context")
+            throw RPCError(code: .permissionDenied, message: "vminitd API is only available to the host")
+        }
+
+        guard posixContext.virtualSocketPeerContextID == .host else {
+            log.warning(
+                "rejecting RPC from non-host vsock peer",
+                metadata: [
+                    "peerCID": "\(String(describing: posixContext.virtualSocketPeerContextID))"
+                ])
+            throw RPCError(code: .permissionDenied, message: "vminitd API is only available to the host")
+        }
+
+        return try await next(request, context)
+    }
+}
+
 public final class Initd: Sendable {
     static let PID: Int32 = 1
 
@@ -232,7 +270,8 @@ public final class Initd: Sendable {
                     transportSecurity: .plaintext,
                     eventLoopGroup: self.group
                 ),
-                services: [self] + additionalServices
+                services: [self] + additionalServices,
+                interceptors: [HostOnlyVsockPeerInterceptor(log: self.log)]
             )
 
             log.info(
