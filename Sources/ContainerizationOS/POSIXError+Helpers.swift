@@ -14,6 +14,8 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
+import ContainerizationError
+
 #if canImport(Musl)
 import Musl
 #elseif canImport(Glibc)
@@ -34,5 +36,13 @@ extension POSIXError {
             fatalError("failed to convert errno to POSIXErrorCode")
         }
         return POSIXError(errCode)
+    }
+}
+
+extension ContainerizationError {
+    /// An `.internalError` for a failed system call, with `code`, an `errno` value, as its cause.
+    package static func posix(_ operation: String, _ code: Int32) -> ContainerizationError {
+        let cause = POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        return ContainerizationError(.internalError, message: "\(operation) failed: \(cause)", cause: cause)
     }
 }

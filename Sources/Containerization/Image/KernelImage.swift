@@ -51,8 +51,7 @@ extension KernelImage {
     /// This will create a multi arch image containing kernel's for each provided architecture.
     public static func create(reference: String, binaries: [Kernel], labels: [String: String] = [:], imageStore: ImageStore, contentStore: ContentStore) async throws -> KernelImage
     {
-        let indexDescriptorStore = AsyncStore<Descriptor>()
-        try await contentStore.ingest { ingestPath in
+        let image = try await imageStore.ingest(using: contentStore) { ingestPath in
             var descriptors = [Descriptor]()
             let writer = try ContentWriter(for: ingestPath)
 
@@ -80,15 +79,8 @@ extension KernelImage {
             let index = ContainerizationOCI.Index(manifests: descriptors)
             let result = try writer.create(from: index)
             let indexDescriptor = Descriptor(mediaType: ContainerizationOCI.MediaTypes.index, digest: result.digest.digestString, size: result.size)
-            await indexDescriptorStore.set(indexDescriptor)
-        }
-
-        guard let indexDescriptor = await indexDescriptorStore.get() else {
-            throw ContainerizationError(.notFound, message: "image for \(reference) not found")
-        }
-
-        let description = Image.Description(reference: reference, descriptor: indexDescriptor)
-        let image = try await imageStore.create(description: description)
+            return [Image.Description(reference: reference, descriptor: indexDescriptor)]
+        }[0]
         return KernelImage(image: image)
     }
 }

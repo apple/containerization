@@ -114,30 +114,16 @@ extension ImageStore {
         reusesStoredContent: Bool,
         progress: ProgressHandler?
     ) async throws -> [Image] {
-        var loaded: [Image.Description] = []
-        let (id, tempDir) = try await self.contentStore.newIngestSession()
-        do {
+        try await self.ingest(using: self.contentStore) { ingestDir in
+            var loaded: [Image.Description] = []
             for root in roots {
                 let name = try Reference.parse(root.reference).path
                 let operation = ImportOperation(
-                    name: name, contentStore: self.contentStore, client: client, ingestDir: tempDir, progress: progress, reusesStoredContent: reusesStoredContent)
+                    name: name, contentStore: self.contentStore, client: client, ingestDir: ingestDir, progress: progress, reusesStoredContent: reusesStoredContent)
                 let indexDesc = try await operation.import(root: root.descriptor, matcher: matcher)
                 loaded.append(Image.Description(reference: root.reference, descriptor: indexDesc))
             }
-
-            let loadedImages = loaded
-            return try await self.lock.withLock { lock in
-                var images: [Image] = []
-                try await self.contentStore.completeIngestSession(id)
-                for description in loadedImages {
-                    let img = try await self._create(description: description, lock: lock)
-                    images.append(img)
-                }
-                return images
-            }
-        } catch {
-            try? await self.contentStore.cancelIngestSession(id)
-            throw error
+            return loaded
         }
     }
 }

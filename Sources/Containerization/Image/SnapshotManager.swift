@@ -101,7 +101,7 @@ public struct SnapshotManager: Sendable {
             return snapshot
         }
 
-        return try await SnapshotLock.withLock(at: self.lockPath(key)) {
+        return try await LockFile.withLock(at: self.lockPath(key)) {
             // Another process can finish the snapshot while this one waits for the lock.
             if let snapshot = self.existing(key) {
                 return snapshot
@@ -169,7 +169,7 @@ public struct SnapshotManager: Sendable {
 
         // Clones share the lock. A fill or a delete needs it exclusively, so the snapshot cannot
         // change while it is cloned.
-        try await SnapshotLock.withLock(at: self.lockPath(key), shared: true) {
+        try await LockFile.withLock(at: self.lockPath(key), shared: true) {
             guard let snapshot = self.existing(key)?.absolutePath() else {
                 throw ContainerizationError(.notFound, message: "image \(image.reference) has no snapshot for \(platform.description)")
             }
@@ -200,11 +200,11 @@ public struct SnapshotManager: Sendable {
     /// `images` must include every image that can still start containers. The call throws, and
     /// deletes nothing, if it cannot read the index of one of them.
     ///
-    /// - Returns: The keys of the deleted snapshots, as `sha256:<hex>`, and the allocated size
+    /// - Returns: The keys of the deleted snapshots, as from ``key(of:for:)``, and the allocated size
     ///   of the files it removed. Blocks that a removed snapshot shares with clones stay in use
     ///   until the clones are deleted too.
     @discardableResult
-    public func delete(keeping images: [Image]) async throws -> (deleted: [String], freed: UInt64) {
+    public func delete(keeping images: [Image]) async throws -> (deleted: [ParsedDigest], freed: UInt64) {
         var keep: Set<ParsedDigest> = []
         for image in images {
             // A partial keep set would delete snapshots that are still in use, so an image
@@ -233,18 +233,18 @@ public struct SnapshotManager: Sendable {
             }
         }
 
-        var deleted: [String] = []
+        var deleted: [ParsedDigest] = []
         var freed: UInt64 = 0
         for key in candidates.sorted(by: { $0.encoded < $1.encoded }) {
             do {
-                try SnapshotLock.withLockIfFree(at: self.lockPath(key)) {
+                try LockFile.withLockIfFree(at: self.lockPath(key)) {
                     if withTemporaries.contains(key) {
                         freed += try self.removeTemporaryFiles(key)
                     }
                     if !keep.contains(key), let snapshot = self.existing(key) {
                         freed += Self.allocatedSize(snapshot.absolutePath())
                         try FileManager.default.removeItem(at: snapshot)
-                        deleted.append(key.description)
+                        deleted.append(key)
                     }
                 }
             } catch {
@@ -320,7 +320,7 @@ public struct SnapshotManager: Sendable {
         let fd = open(path, O_RDONLY | O_CLOEXEC)
         guard fd >= 0 else {
             let code = errno
-            throw posixError("open \(path)", code)
+            throw ContainerizationError.posix("open \(path)", code)
         }
         defer { close(fd) }
         #if os(macOS)
@@ -332,12 +332,12 @@ public struct SnapshotManager: Sendable {
         }
         let code = errno
         guard code == ENOTSUP || code == ENOTTY || code == EINVAL || code == ENODEV else {
-            throw posixError("F_FULLFSYNC \(path)", code)
+            throw ContainerizationError.posix("F_FULLFSYNC \(path)", code)
         }
         #endif
         guard fsync(fd) == 0 else {
             let code = errno
-            throw posixError("fsync \(path)", code)
+            throw ContainerizationError.posix("fsync \(path)", code)
         }
     }
 
@@ -346,7 +346,7 @@ public struct SnapshotManager: Sendable {
     private static func publish(_ temporary: String, as entry: String) throws {
         guard rename(temporary, entry) == 0 else {
             let code = errno
-            throw posixError("rename \(temporary) to \(entry)", code)
+            throw ContainerizationError.posix("rename \(temporary) to \(entry)", code)
         }
     }
 
@@ -377,63 +377,4 @@ public struct SnapshotManager: Sendable {
         }
     }
     #endif
-}
-
-private func posixError(_ operation: String, _ code: Int32) -> ContainerizationError {
-    let cause = POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-    return ContainerizationError(.internalError, message: "\(operation) failed: \(cause)", cause: cause)
-}
-
-/// Scoped `flock(2)` locks on snapshot lock files.
-private enum SnapshotLock {
-    /// Runs `body` while holding the lock, and waits for the lock first if needed. It polls with
-    /// `LOCK_NB` instead of blocking in `flock(2)`, so a wait that can last as long as an image
-    /// unpack does not hold a thread and stays cancellable. Holders of a shared lock do not
-    /// exclude each other, and an exclusive holder excludes all.
-    static func withLock<T>(at path: String, shared: Bool = false, _ body: () async throws -> T) async throws -> T {
-        let fd = try openLockFile(path)
-        defer { unlock(fd) }
-        var delay: Duration = .milliseconds(10)
-        while try !tryLock(fd, shared ? LOCK_SH : LOCK_EX, path) {
-            try await Task.sleep(for: delay)
-            delay = min(delay * 2, .milliseconds(100))
-        }
-        return try await body()
-    }
-
-    /// Runs `body` while holding the exclusive lock, if the lock is free. Does nothing if another
-    /// holder has it.
-    static func withLockIfFree(at path: String, _ body: () throws -> Void) throws {
-        let fd = try openLockFile(path)
-        defer { unlock(fd) }
-        if try tryLock(fd, LOCK_EX, path) {
-            try body()
-        }
-    }
-
-    /// Returns `false` if another holder has a conflicting lock.
-    private static func tryLock(_ fd: Int32, _ operation: Int32, _ path: String) throws -> Bool {
-        guard flock(fd, operation | LOCK_NB) == 0 else {
-            let code = errno
-            guard code == EWOULDBLOCK else {
-                throw posixError("lock \(path)", code)
-            }
-            return false
-        }
-        return true
-    }
-
-    private static func unlock(_ fd: Int32) {
-        _ = flock(fd, LOCK_UN)
-        close(fd)
-    }
-
-    private static func openLockFile(_ path: String) throws -> Int32 {
-        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard fd >= 0 else {
-            let code = errno
-            throw posixError("open \(path)", code)
-        }
-        return fd
-    }
 }
