@@ -248,8 +248,9 @@ extension VZVirtualMachineInstance: VirtualMachineInstance {
     public func resume() async throws {
         try await lock.withLock { _ in
             try await self.vm.resume(queue: self.queue)
-            await self.timeSyncer.resume()
         }
+        // Syncs the guest clock, so it runs outside the lock.
+        await self.timeSyncer.resume()
     }
 
     public func dialAgent() async throws -> Vminitd {
