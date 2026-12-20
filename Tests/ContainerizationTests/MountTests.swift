@@ -14,11 +14,16 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
+import ContainerizationError
 import ContainerizationOCI
 import Foundation
 import Testing
 
 @testable import Containerization
+
+#if os(macOS)
+import Virtualization
+#endif
 
 struct MountTests {
 
@@ -409,3 +414,55 @@ struct PodVolumeTests {
         #expect(blockAttached.source == "/dev/vda")
     }
 }
+
+#if os(macOS)
+@Suite("VZDiskBlockDeviceStorageDeviceAttachment options")
+struct VZBlockDeviceAttachmentTests {
+
+    @Test func synchronizationModeDefaultsToFull() throws {
+        let mode = try VZDiskBlockDeviceStorageDeviceAttachment.synchronizationMode(options: [])
+        #expect(mode == .full)
+    }
+
+    @Test func synchronizationModeParsesFullAndNone() throws {
+        #expect(try VZDiskBlockDeviceStorageDeviceAttachment.synchronizationMode(options: ["vzSynchronizationMode=full"]) == .full)
+        #expect(try VZDiskBlockDeviceStorageDeviceAttachment.synchronizationMode(options: ["vzSynchronizationMode=none"]) == .none)
+    }
+
+    @Test func synchronizationModeIgnoresValuelessOptions() throws {
+        #expect(try VZDiskBlockDeviceStorageDeviceAttachment.synchronizationMode(options: ["directio", "vzSynchronizationMode=none"]) == .none)
+    }
+
+    @Test func synchronizationModeRejectsUnknownValue() {
+        #expect {
+            _ = try VZDiskBlockDeviceStorageDeviceAttachment.synchronizationMode(options: ["vzSynchronizationMode=fsync"])
+        } throws: { error in
+            guard let err = error as? ContainerizationError else { return false }
+            return err.code == .invalidArgument
+        }
+    }
+
+    @Test func synchronizationModeRejectsUnknownKey() {
+        #expect {
+            _ = try VZDiskBlockDeviceStorageDeviceAttachment.synchronizationMode(options: ["vzUnknownOption=1"])
+        } throws: { error in
+            guard let err = error as? ContainerizationError else { return false }
+            return err.code == .invalidArgument
+        }
+    }
+
+    @Test func mountToVZAttachmentRejectsUnopenableDevice() {
+        let mount = Mount.block(
+            format: "ext4",
+            source: "/dev/nonexistent-block-device-\(UUID().uuidString)",
+            destination: "/data"
+        )
+        #expect {
+            _ = try VZDiskBlockDeviceStorageDeviceAttachment.mountToVZAttachment(mount: mount, options: [])
+        } throws: { error in
+            guard let err = error as? ContainerizationError else { return false }
+            return err.code == .invalidArgument
+        }
+    }
+}
+#endif
