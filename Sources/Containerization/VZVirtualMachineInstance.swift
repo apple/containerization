@@ -373,7 +373,7 @@ extension VZVirtualMachineInstance {
                 try await VZVirtualMachineInstance.Configuration.installRosetta()
             }
             #else
-            fatalError("rosetta is only supported on arm64")
+            throw ContainerizationError.rosettaUnsupported
             #endif
         }
     }
@@ -381,12 +381,9 @@ extension VZVirtualMachineInstance {
 
 extension VZVirtualMachineInstance.Configuration {
     public static func installRosetta() async throws {
+        #if arch(arm64)
         do {
-            #if arch(arm64)
             try await VZLinuxRosettaDirectoryShare.installRosetta()
-            #else
-            fatalError("rosetta is only supported on arm64")
-            #endif
         } catch {
             throw ContainerizationError(
                 .internalError,
@@ -394,6 +391,9 @@ extension VZVirtualMachineInstance.Configuration {
                 cause: error
             )
         }
+        #else
+        throw ContainerizationError.rosettaUnsupported
+        #endif
     }
 
     private func serialPort(destination: BootLog) throws -> [VZVirtioConsoleDeviceSerialPortConfiguration] {
@@ -457,7 +457,7 @@ extension VZVirtualMachineInstance.Configuration {
                 )
             }
             #else
-            fatalError("rosetta is only supported on arm64")
+            throw ContainerizationError.rosettaUnsupported
             #endif
         }
 
@@ -581,6 +581,12 @@ extension NATInterface: VZInterface {
         }
         config.attachment = VZNATNetworkDeviceAttachment()
         return config
+    }
+}
+
+extension ContainerizationError {
+    fileprivate static var rosettaUnsupported: ContainerizationError {
+        ContainerizationError(.unsupported, message: "rosetta is only supported on arm64 hosts")
     }
 }
 
