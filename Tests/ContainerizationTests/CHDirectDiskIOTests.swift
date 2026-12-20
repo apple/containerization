@@ -50,6 +50,8 @@ struct CHDirectDiskIOTests {
         try FileManager.default.createDirectory(at: runtimeRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: runtimeRoot) }
         let capture = CaptureConfig()
+        let rootfs = try #require(mounts.first)
+        let extra = Array(mounts.dropFirst())
         let instance = try CHVirtualMachineInstance(
             runtimeRoot: runtimeRoot,
             chBinary: URL(fileURLWithPath: "/bin/false"),
@@ -57,7 +59,7 @@ struct CHDirectDiskIOTests {
         ) { config in
             config.kernel = Kernel(path: URL(fileURLWithPath: "/dev/null"), platform: .linuxArm)
             config.initialFilesystem = .block(format: "ext4", source: "/tmp/rootfs.ext4", destination: "/")
-            config.mountsByID = ["c1": mounts]
+            config.storage = MachineMounts(containers: ["c1": ContainerMounts(rootfs: rootfs, mounts: extra)])
             config.extensions = [capture]
         }
         do {
@@ -186,7 +188,7 @@ struct CHDirectDiskIOTests {
             workDir: FileManager.default.temporaryDirectory,
             virtiofsdBinary: nil,
             allocator: Character.blockDeviceTagAllocator(),
-            initialMounts: [:],
+            initialStorage: MachineAttachments(),
             logger: nil
         )
         let result: Result<AttachedFilesystem, any Error>

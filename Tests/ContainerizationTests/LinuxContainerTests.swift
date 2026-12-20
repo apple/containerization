@@ -261,8 +261,7 @@ struct LinuxContainerTests {
         await #expect(throws: (any Error).self) {
             try await container.create()
         }
-        let mounts = try #require(vmm.capturedConfiguration?.mountsByID["rootfs-attach-test"])
-        return try #require(mounts.first)
+        return try #require(vmm.capturedConfiguration?.storage.containers["rootfs-attach-test"]?.rootfs)
     }
 
     @Test func rootfsIsAttachedReadOnlyWithAWritableLayer() async throws {
