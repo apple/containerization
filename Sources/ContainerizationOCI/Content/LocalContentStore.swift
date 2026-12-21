@@ -208,8 +208,13 @@ public actor LocalContentStore: ContentStore {
                     let target = self._blobPath.appendingPathComponent(digest)
                     // only ingest if not exists
                     if !fileManager.fileExists(atPath: target.path) {
-                        try fileManager.moveItem(at: $0, to: target)
-                        moved.append(digest)
+                        do {
+                            try fileManager.moveItem(at: $0, to: target)
+                            moved.append(digest)
+                        } catch let error as NSError where error.code == NSFileWriteFileExistsError {
+                            // Another process added this blob since the check above. The blob is named by its digest, so
+                            // it holds the same content. It isn't ours to remove if a later entry fails.
+                        }
                     }
                 }
             } catch {

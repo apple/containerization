@@ -83,4 +83,31 @@ struct LocalContentStoreTests {
         let blobPath = dir.appendingPathComponent("blobs/sha256").appendingPathComponent(Self.digestA)
         #expect(!FileManager.default.fileExists(atPath: blobPath.path))
     }
+
+    /// Two processes can ingest the same blob into one store at the same time, and each store has its own lock.
+    /// A blob is named by its digest, so the second one to arrive finds the same content and has nothing to do.
+    @Test func concurrentIngestOfTheSameBlobSucceeds() async throws {
+        let dir = FileManager.default.uniqueTemporaryDirectory(create: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let stores = [try LocalContentStore(path: dir), try LocalContentStore(path: dir)]
+        let payload = Data(repeating: 0xEE, count: 4 * 1024)
+
+        for round in 0..<300 {
+            let digest = String(format: "%064x", round)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for store in stores {
+                    group.addTask {
+                        try await store.ingest { tempDir in
+                            try payload.write(to: tempDir.appendingPathComponent(digest))
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+
+        let size = try await stores[0].totalAllocatedSize()
+        #expect(size >= UInt64(300 * payload.count))
+    }
 }
