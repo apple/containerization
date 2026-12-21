@@ -257,7 +257,11 @@ extension RegistryClient {
         let parsedHeaders = Self.parseWWWAuthenticateHeaders(headers: authenticateHeaders)
         let bearerChallenge = parsedHeaders.first { $0.type == "bearer" }
         guard let bearerChallenge else {
-            let offeredSchemes = parsedHeaders.map(\.type).joined(separator: ", ")
+            // Authentication schemes are HTTP tokens (RFC 9110, Sections 5.6.2 and 11.1).
+            let authScheme = /[A-Za-z0-9!#$%&'*+.^_`|~-]+/.matchingSemantics(.unicodeScalar)
+            let offeredSchemes = parsedHeaders.map(\.type)
+                .filter { $0.wholeMatch(of: authScheme) != nil }
+                .joined(separator: ", ")
             throw ContainerizationError(
                 .invalidArgument,
                 message: "missing Bearer challenge in \(TokenRequest.authenticateHeaderName) header. Server offered schemes: [\(offeredSchemes)]"

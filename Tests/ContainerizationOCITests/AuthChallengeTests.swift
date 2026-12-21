@@ -14,6 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
+import ContainerizationError
 import Foundation
 import Testing
 
@@ -74,6 +75,23 @@ struct AuthChallengeTests {
         let challenges = RegistryClient.parseWWWAuthenticateHeaders(headers: [testCase.input])
         #expect(challenges.count == 1)
         #expect(challenges[0] == testCase.expected)
+    }
+
+    @Test func missingBearerErrorOnlyListsValidSchemeNames() {
+        let client = RegistryClient(host: "registry.example.com", scheme: "https")
+        let challenges = [
+            #"BASIC realm="Registry""#,
+            #"Example_Auth+1 realm="Registry""#,
+            #"Other/Auth realm="Registry""#,
+            #"BÁSIC realm="Registry""#,
+            "Bad\u{001B}Scheme realm=\"Registry\"",
+        ]
+
+        let error = #expect(throws: ContainerizationError.self) {
+            try client.createTokenRequest(parsing: challenges)
+        }
+
+        #expect(error?.message == "missing Bearer challenge in WWW-Authenticate header. Server offered schemes: [basic, example_auth+1]")
     }
 
     /// `service` is an optional parameter of the Docker token specification, so a challenge that
