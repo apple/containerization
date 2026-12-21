@@ -28,12 +28,15 @@ public struct SystemPlatform: Sendable, Codable {
     ///
     /// A `switch` over an `OS` needs a `default` case. Code that takes a value from user input checks it
     /// against ``allCases``, because any string makes a valid `OS`.
-    public struct OS: RawRepresentable, Hashable, Sendable, Codable, CaseIterable {
+    public struct OS: RawRepresentable, Hashable, Sendable, Codable, CaseIterable, CustomStringConvertible {
         public let rawValue: String
 
         public init(rawValue: String) {
             self.rawValue = rawValue
         }
+
+        /// The raw value, such as `linux`, which is how this printed when it was an enum.
+        public var description: String { rawValue }
 
         public static let linux = OS(rawValue: "linux")
         public static let darwin = OS(rawValue: "darwin")
@@ -47,12 +50,15 @@ public struct SystemPlatform: Sendable, Codable {
     ///
     /// This is a struct and not an enum, for the same reason as ``OS``. It encodes as the same string that
     /// an enum with the same raw values did.
-    public struct Architecture: RawRepresentable, Hashable, Sendable, Codable, CaseIterable {
+    public struct Architecture: RawRepresentable, Hashable, Sendable, Codable, CaseIterable, CustomStringConvertible {
         public let rawValue: String
 
         public init(rawValue: String) {
             self.rawValue = rawValue
         }
+
+        /// The raw value, such as `arm64`, which is how this printed when it was an enum.
+        public var description: String { rawValue }
 
         public static let arm64 = Architecture(rawValue: "arm64")
         public static let amd64 = Architecture(rawValue: "amd64")

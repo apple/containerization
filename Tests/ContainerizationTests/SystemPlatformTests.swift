@@ -99,4 +99,26 @@ struct SystemPlatformTests {
         #expect(SystemPlatform.linuxArm.architecture == .arm64)
         #expect(SystemPlatform.linuxAmd.architecture == .amd64)
     }
+
+    // MARK: How they print
+
+    /// When these were enums they printed as the name of the case, so a name that was built by interpolating one, such as a
+    /// file name or an image reference, depends on that.
+    @Test func printAsTheirRawValues() {
+        #expect("\(SystemPlatform.OS.linux)" == "linux")
+        #expect("\(SystemPlatform.OS.darwin)" == "darwin")
+        #expect("\(SystemPlatform.Architecture.arm64)" == "arm64")
+        #expect("\(SystemPlatform.Architecture.amd64)" == "amd64")
+        #expect(String(describing: SystemPlatform.Architecture.arm64) == "arm64")
+    }
+
+    @Test func aValueThisVersionDoesNotKnowPrintsAsItsRawValue() {
+        #expect("\(SystemPlatform.OS(rawValue: "freebsd"))" == "freebsd")
+        #expect("\(SystemPlatform.Architecture(rawValue: "riscv64"))" == "riscv64")
+    }
+
+    @Test func platformPrintsWithItsMembersAsTheirRawValues() {
+        #expect(String(describing: SystemPlatform.linuxArm) == "SystemPlatform(os: linux, architecture: arm64)")
+        #expect(String(describing: SystemPlatform.linuxAmd) == "SystemPlatform(os: linux, architecture: amd64)")
+    }
 }
