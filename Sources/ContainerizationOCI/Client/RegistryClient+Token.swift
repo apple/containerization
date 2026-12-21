@@ -291,13 +291,22 @@ extension RegistryClient {
                 if let keyRange = Range(match.range(at: 1), in: header),
                     let valueRange = Range(match.range(at: 2), in: header)
                 {
-                    let key = String(header[keyRange]).lowercased()
+                    let key = asciiLowercased(header[keyRange])
                     let value = String(header[valueRange])
                     params[key] = value
                 }
             }
-            parsedChallenges.append(.init(type: String(scheme).lowercased(), values: params))
+            parsedChallenges.append(.init(type: asciiLowercased(scheme), values: params))
         }
         return parsedChallenges
+    }
+
+    private static func asciiLowercased(_ token: Substring) -> String {
+        let uppercase = UInt8(ascii: "A")...UInt8(ascii: "Z")
+        let lowercaseOffset = UInt8(ascii: "a") - UInt8(ascii: "A")
+        let bytes = token.utf8.map { byte in
+            uppercase.contains(byte) ? byte + lowercaseOffset : byte
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }

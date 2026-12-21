@@ -63,6 +63,12 @@ struct AuthChallengeTests {
             expected: .init(type: "bearer", realm: "https://auth.example.com/token", service: "registry.example.com", scope: "repository:org/app:pull", error: nil)),
     ]
 
+    @Test func lowercasesOnlyASCIIInScheme() {
+        let challenges = RegistryClient.parseWWWAuthenticateHeaders(headers: [#"BÁSIC ReAlM="Ä Registry""#])
+
+        #expect(challenges == [.init(type: "bÁsic", realm: "Ä Registry", service: nil, scope: nil, error: nil)])
+    }
+
     @Test(arguments: testCases)
     func parseAuthHeader(testCase: TestCase) throws {
         let challenges = RegistryClient.parseWWWAuthenticateHeaders(headers: [testCase.input])
