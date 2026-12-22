@@ -206,9 +206,9 @@ public final class RegistryClient: ContentClient {
                 }
                 if _response.status == .unauthorized || _response.status == .forbidden {
                     let authHeader = _response.headers[TokenRequest.authenticateHeaderName]
-                    let challenges = Self.parseWWWAuthenticateHeaders(headers: authHeader)
+                    let parsed = Self.parseWWWAuthenticateHeaders(headers: authHeader)
 
-                    if !challenges.contains(where: { $0.type == "bearer" }), challenges.contains(where: { $0.type == "basic" }) {
+                    if !parsed.offersBearer, parsed.challenges.contains(where: { $0.type == "basic" && $0.realm != nil }) {
                         guard !attemptedBasicAuth, let basicAuth = authentication as? BasicAuthentication else {
                             throw Error.invalidStatus(url: path, _response.status, reason: "access denied or wrong credentials")
                         }
@@ -219,7 +219,7 @@ public final class RegistryClient: ContentClient {
 
                     let tokenRequest: TokenRequest
                     do {
-                        tokenRequest = try self.createTokenRequest(parsing: authHeader)
+                        tokenRequest = try self.createTokenRequest(from: parsed)
                     } catch let error as RegistryClient.Error {
                         throw error
                     } catch {

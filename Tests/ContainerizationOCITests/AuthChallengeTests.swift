@@ -65,14 +65,14 @@ struct AuthChallengeTests {
     ]
 
     @Test func lowercasesOnlyASCIIInScheme() {
-        let challenges = RegistryClient.parseWWWAuthenticateHeaders(headers: [#"BÁSIC ReAlM="Ä Registry""#])
+        let challenges = RegistryClient.parseWWWAuthenticateHeaders(headers: [#"BÁSIC ReAlM="Ä Registry""#]).challenges
 
         #expect(challenges == [.init(type: "bÁsic", realm: "Ä Registry", service: nil, scope: nil, error: nil)])
     }
 
     @Test(arguments: testCases)
     func parseAuthHeader(testCase: TestCase) throws {
-        let challenges = RegistryClient.parseWWWAuthenticateHeaders(headers: [testCase.input])
+        let challenges = RegistryClient.parseWWWAuthenticateHeaders(headers: [testCase.input]).challenges
         #expect(challenges.count == 1)
         #expect(challenges[0] == testCase.expected)
     }
@@ -92,6 +92,83 @@ struct AuthChallengeTests {
         }
 
         #expect(error?.message == "missing Bearer challenge in WWW-Authenticate header. Server offered schemes: [basic, example_auth+1]")
+    }
+
+    @Test(arguments: [
+        [#"Basic realm="Registry, \"Inc.\"", BEARER   Realm="https://auth.example.com/one", service = registry.example.com"#],
+        [#"Basic realm="Registry, \"Inc.\"""#, #"BEARER Realm="https://auth.example.com/one", service = registry.example.com"#],
+    ])
+    func parsesBasicAndBearerInOrder(headers: [String]) {
+        let parsed = RegistryClient.parseWWWAuthenticateHeaders(headers: headers)
+        #expect(
+            parsed.challenges == [
+                .init(type: "basic", realm: #"Registry, "Inc.""#, service: nil, scope: nil, error: nil),
+                .init(type: "bearer", realm: "https://auth.example.com/one", service: "registry.example.com", scope: nil, error: nil),
+            ])
+    }
+
+    @Test func keepsBearerParametersWithinEachChallenge() throws {
+        let parsed = RegistryClient.parseWWWAuthenticateHeaders(headers: [
+            #"Bearer realm="https://auth.example.com/one", service=first, Bearer realm="https://auth.example.com/two", scope=second"#
+        ])
+        #expect(
+            parsed.challenges == [
+                .init(type: "bearer", realm: "https://auth.example.com/one", service: "first", scope: nil, error: nil),
+                .init(type: "bearer", realm: "https://auth.example.com/two", service: nil, scope: "second", error: nil),
+            ])
+        let client = RegistryClient(host: "registry.example.com", scheme: "https")
+        #expect(try client.createTokenRequest(from: parsed).realm == "https://auth.example.com/one")
+    }
+
+    @Test(arguments: ["realm", "Realm"])
+    func rejectsDuplicateParametersAndUsesLaterBearerChallenge(duplicateName: String) throws {
+        let parsed = RegistryClient.parseWWWAuthenticateHeaders(headers: [
+            #"Bearer realm="https://auth.example.com/one", \#(duplicateName)="https://auth.example.com/two", Bearer realm="https://auth.example.com/three""#
+        ])
+
+        #expect(parsed.hasRejectedBearer)
+        #expect(parsed.challenges.map(\.realm) == ["https://auth.example.com/three"])
+        let client = RegistryClient(host: "registry.example.com", scheme: "https")
+        #expect(try client.createTokenRequest(from: parsed).realm == "https://auth.example.com/three")
+    }
+
+    @Test func parametersContinueAcrossRepeatedHeaderFields() throws {
+        let client = RegistryClient(host: "registry.example.com", scheme: "https")
+        let request = try client.createTokenRequest(parsing: [
+            #"Bearer realm="https://auth.example.com/token""#,
+            #"Service="registry.example.com""#,
+        ])
+
+        #expect(request.service == "registry.example.com")
+    }
+
+    @Test func rejectsDuplicateRealmAcrossRepeatedHeaderFields() {
+        let parsed = RegistryClient.parseWWWAuthenticateHeaders(headers: [
+            #"Bearer realm="https://auth.example.com/one""#,
+            #"Realm="https://auth.example.com/two""#,
+        ])
+
+        #expect(parsed.hasRejectedBearer)
+        #expect(parsed.challenges.isEmpty)
+    }
+
+    @Test(arguments: ["Bearer", "Bearer YWJjZA=="])
+    func rejectsParametersAfterBareSchemeOrToken68(challenge: String) {
+        let parsed = RegistryClient.parseWWWAuthenticateHeaders(headers: [
+            #"\#(challenge), realm="https://auth.example.com/one", Bearer realm="https://auth.example.com/two""#
+        ])
+
+        #expect(parsed.hasRejectedBearer)
+        #expect(parsed.challenges.map(\.realm) == ["https://auth.example.com/two"])
+    }
+
+    @Test func keepsBareSchemesAndToken68SeparateFromParameters() {
+        let parsed = RegistryClient.parseWWWAuthenticateHeaders(headers: [
+            #"Unknown, Negotiate YWJjZA==, Bearer realm="https://auth.example.com/token""#
+        ])
+
+        #expect(parsed.challenges.map(\.type) == ["unknown", "negotiate", "bearer"])
+        #expect(parsed.challenges.map(\.realm) == [nil, nil, "https://auth.example.com/token"])
     }
 
     /// `service` is an optional parameter of the Docker token specification, so a challenge that
