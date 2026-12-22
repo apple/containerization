@@ -144,23 +144,25 @@ public enum VolumeSubpath {
         if fd >= 0 {
             return fd
         }
-        guard errno == ENOENT else {
-            throw .resolve(subpath: subpath, errno: errno)
+        let openErrno = errno
+        guard openErrno == ENOENT else {
+            throw .resolve(subpath: subpath, errno: openErrno)
         }
 
-        let created: Int32
         do {
-            created = try RootfsResolver.withDirectoryInRoot(dirFd: rootFd, path: path, perms: directoryMode, confinement: RESOLVE_BENEATH) { dup($0) }
+            return try RootfsResolver.withDirectoryInRoot(dirFd: rootFd, path: path, perms: directoryMode, confinement: RESOLVE_BENEATH) { dirFd in
+                let duped = fcntl(dirFd, F_DUPFD_CLOEXEC, 0)
+                guard duped >= 0 else {
+                    throw RootfsResolver.Error.errno(errno, "dup subpath directory")
+                }
+                return duped
+            }
         } catch let RootfsResolver.Error.errno(code, _) {
             throw .resolve(subpath: subpath, errno: code)
         } catch {
             // `withDirectoryInRoot` throws only `RootfsResolver.Error`.
             throw .resolve(subpath: subpath, errno: EIO)
         }
-        guard created >= 0 else {
-            throw .resolve(subpath: subpath, errno: errno)
-        }
-        return created
     }
     #endif
 }

@@ -141,6 +141,23 @@ struct VolumeSubpathTests {
         #expect(FileManager.default.fileExists(atPath: root + "/a/b/c", isDirectory: &isDir))
         #expect(isDir.boolValue)
         #expect(try path(of: fd) == root + "/a/b/c")
+        let fdFlags = fcntl(fd, F_GETFD)
+        #expect(fdFlags >= 0)
+        #expect((fdFlags & FD_CLOEXEC) != 0)
+    }
+
+    @Test func existingDirectorySetsCloseOnExec() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.createDirectory(atPath: root + "/existing", withIntermediateDirectories: true)
+        let rootFd = try openRoot(root)
+        defer { close(rootFd) }
+
+        let fd = try VolumeSubpath.open(beneath: rootFd, subpath: "existing")
+        defer { close(fd) }
+        let fdFlags = fcntl(fd, F_GETFD)
+        #expect(fdFlags >= 0)
+        #expect((fdFlags & FD_CLOEXEC) != 0)
     }
 
     /// A root holding `real` and links to it: relative, upward, absolute, and escaping.
