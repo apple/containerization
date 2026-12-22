@@ -31,6 +31,7 @@ struct ErrorCodeTests {
         ("timeout", .timeout),
         ("unsupported", .unsupported),
         ("interrupted", .interrupted),
+        ("notExecutable", .notExecutable),
     ]
 
     /// The names are what goes over the wire and into storage, so they can't change.
@@ -41,7 +42,7 @@ struct ErrorCodeTests {
     }
 
     @Test func everyKnownCodeIsListed() {
-        #expect(Self.knownCodes.count == 11)
+        #expect(Self.knownCodes.count == 12)
     }
 
     @Test func codeThatThisVersionDoesNotKnowIsUnknown() {
