@@ -46,6 +46,15 @@ struct AsyncSignalHandlerTests {
         #expect(await signals.next() == nil)
     }
 
+    @Test func streamsRequestedAfterCancellationAreFinished() async {
+        let handler = AsyncSignalHandler.create(notify: [])
+        handler.cancel()
+
+        var signals = handler.signals.makeAsyncIterator()
+        #expect(await signals.next() == nil)
+        handler.cancel()
+    }
+
     @Test func everyHandlerForASignalReceivesIt() async {
         let first = AsyncSignalHandler.create(notify: [SIGUSR2])
         let second = AsyncSignalHandler.create(notify: [SIGUSR2])

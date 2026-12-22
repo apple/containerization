@@ -30,13 +30,19 @@ import Darwin
 /// notified of received signals.
 public final class AsyncSignalHandler: Sendable {
     /// An async stream that returns the signal that was caught, if ever.
+    /// A stream requested after cancellation is already finished.
     public var signals: AsyncStream<Int32> {
         let (stream, cont) = AsyncStream.makeStream(of: Int32.self)
-        self.continuations.withLock {
-            $0.append(cont)
-        }
         cont.onTermination = { @Sendable _ in
             self.cancel()
+        }
+        let registered = self.continuations.withLock { conts in
+            guard conts != nil else { return false }
+            conts?.append(cont)
+            return true
+        }
+        if !registered {
+            cont.finish()
         }
         return stream
     }
@@ -47,20 +53,19 @@ public final class AsyncSignalHandler: Sendable {
     public func cancel() {
         let finished = self.continuations.withLock { conts in
             let finished = conts
-            conts.removeAll()
+            conts = nil
             return finished
         }
-        if finished.isEmpty {
-            return
-        }
+        guard let finished else { return }
+        SignalDispatcher.shared.remove(self)
         for cont in finished {
             cont.finish()
         }
-        SignalDispatcher.shared.remove(self)
     }
 
     fileprivate let notify: Set<Int32>
-    private let continuations: Mutex<[AsyncStream<Int32>.Continuation]> = .init([])
+    // nil records cancellation even if no stream was registered.
+    private let continuations: Mutex<[AsyncStream<Int32>.Continuation]?> = .init([])
 
     private init(notify: Set<Int32>) {
         self.notify = notify
@@ -68,7 +73,8 @@ public final class AsyncSignalHandler: Sendable {
 
     fileprivate func deliver(_ sig: Int32) {
         self.continuations.withLock {
-            for cont in $0 {
+            guard let continuations = $0 else { return }
+            for cont in continuations {
                 cont.yield(sig)
             }
         }
