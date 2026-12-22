@@ -24,7 +24,10 @@ import Testing
 
 @testable import Containerization
 
-@Suite
+/// ImageStoreImagePullTests pulls from ghcr.io and runs only when ENABLE_REGISTRY_TESTS is set.
+private let registryTestsEnabled = ProcessInfo.processInfo.environment["ENABLE_REGISTRY_TESTS"] != nil
+
+@Suite(.enabled(if: registryTestsEnabled))
 final class ImageStoreImagePullTests {
     let store: ImageStore
     let dir: URL

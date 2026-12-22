@@ -76,6 +76,12 @@ LIBARCHIVE_UPSTREAM_VERSION := v3.7.7
 LIBARCHIVE_LOCAL_DIR := workdir/libarchive
 
 KATA_BINARY_PACKAGE := https://github.com/kata-containers/kata-containers/releases/download/3.17.0/kata-static-3.17.0-arm64.tar.xz
+# SHA256 of the tarball above. The release publishes no checksum, so this is the hash of the downloaded asset, which
+# matched an earlier download of it. Bump alongside KATA_BINARY_PACKAGE.
+KATA_SHA256 := 647c7612e6edf789d5e14698c48c99d8bac15ad139ffaa1c8bb7d229f748d181
+# SHA256 of vmlinux.container inside the tarball above. `fetch-default-kernel` checks the kernel in .local/ against it,
+# so a kernel left there by an earlier run is replaced. Bump alongside KATA_BINARY_PACKAGE.
+KATA_KERNEL_SHA256 := 67bac9f416af4cdc9b151e4ba4962d6515e0ad7acc53816761cf964aa6af6ea0
 CLOUD_HYPERVISOR_VERSION := v52.0
 CLOUD_HYPERVISOR_REPO := https://github.com/cloud-hypervisor/cloud-hypervisor.git
 CLOUD_HYPERVISOR_URL := https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$(CLOUD_HYPERVISOR_VERSION)/cloud-hypervisor-static-aarch64
@@ -186,14 +192,14 @@ linux-image:
 linux-build: LIBC ?= musl
 linux-build:
 ifeq ($(LIBC),all)
-	$(call linux_run,make containerization && make -C vminitd LIBC=glibc && make -C vminitd LIBC=musl && make init)
+	$(call linux_run,make containerization && make core core-musl && make -C vminitd LIBC=glibc && make -C vminitd LIBC=musl && make init)
 else
-	$(call linux_run,make containerization && make -C vminitd LIBC=$(LIBC) && make init)
+	$(call linux_run,make containerization && make core core-musl && make -C vminitd LIBC=$(LIBC) && make init)
 endif
 
 .PHONY: linux-test
 linux-test:
-	$(call linux_run,swift test $(SWIFT_CONFIGURATION) --scratch-path $(LINUX_SCRATCH_ROOT)/build-containerization $(linux_test_filter))
+	$(call linux_run,swift test $(SWIFT_CONFIGURATION) --scratch-path $(LINUX_SCRATCH_ROOT)/build-containerization $(linux_test_filter) && make core-test)
 
 .PHONY: fetch-cloud-hypervisor-source
 # Clone cloud-hypervisor at $(CLOUD_HYPERVISOR_VERSION) into
@@ -420,6 +426,36 @@ vminitd:
 	@$(VMINITD_BUILD_CMD)
 endif
 
+CORE_MAKE = "$(MAKE)" -C ContainerizationCore BUILD_CONFIGURATION=$(BUILD_CONFIGURATION) WARNINGS_AS_ERRORS=$(WARNINGS_AS_ERRORS)
+
+.PHONY: core
+core:
+	@$(CORE_MAKE)
+
+.PHONY: core-test
+core-test:
+	@$(CORE_MAKE) test
+
+.PHONY: core-musl
+core-musl:
+	@$(CORE_MAKE) musl
+
+# Runs the dependency allowlist check on ContainerizationCore, then on the
+# fixtures under scripts/testdata/core-deps: pass must pass, fail-* must fail.
+.PHONY: core-check-deps
+core-check-deps:
+	@./scripts/check-core-deps.sh ContainerizationCore
+	@if ! ./scripts/check-core-deps.sh scripts/testdata/core-deps/pass > /dev/null; then \
+		echo "check-core-deps.sh rejected scripts/testdata/core-deps/pass"; \
+		exit 1; \
+	fi
+	@for fixture in scripts/testdata/core-deps/fail-*; do \
+		if ./scripts/check-core-deps.sh "$$fixture" > /dev/null 2>&1; then \
+			echo "check-core-deps.sh accepted $$fixture"; \
+			exit 1; \
+		fi; \
+	done
+
 .PHONY: update-libarchive-source
 update-libarchive-source:
 	@echo Updating the libarchive source files...
@@ -473,16 +509,36 @@ integration:
 .PHONY: fetch-default-kernel
 fetch-default-kernel:
 	@mkdir -p .local/ bin/
-ifeq (,$(wildcard .local/kata.tar.gz))
-	@curl -SsL -o .local/kata.tar.gz ${KATA_BINARY_PACKAGE}
-endif
-ifeq (,$(wildcard .local/vmlinux-$(KERNEL_ARCH)))
-	@tar -zxf .local/kata.tar.gz -C .local/ --strip-components=1
-	@cp -L .local/opt/kata/share/kata-containers/vmlinux.container .local/vmlinux-$(KERNEL_ARCH)
-endif
-ifeq (,$(wildcard bin/vmlinux-$(KERNEL_ARCH)))
-	@cp .local/vmlinux-$(KERNEL_ARCH) bin/vmlinux-$(KERNEL_ARCH)
-endif
+	@# Check the tarball every time, so a copy left by an earlier run is never trusted. Download it to a .tmp path and
+	@# only move it into place after the checksum passes, since the checks below are presence-only.
+	@if [ -f .local/kata.tar.gz ] && [ "$$(shasum -a 256 .local/kata.tar.gz | awk '{print $$1}')" = "$(KATA_SHA256)" ]; then \
+		true; \
+	else \
+		curl -fSsL -o .local/kata.tar.gz.tmp $(KATA_BINARY_PACKAGE) || { rm -f .local/kata.tar.gz.tmp; exit 1; }; \
+		actual=$$(shasum -a 256 .local/kata.tar.gz.tmp | awk '{print $$1}'); \
+		if [ "$$actual" != "$(KATA_SHA256)" ]; then \
+			echo "ERROR: kata tarball checksum mismatch" >&2; \
+			echo "  expected: $(KATA_SHA256)" >&2; \
+			echo "  actual:   $$actual" >&2; \
+			rm -f .local/kata.tar.gz.tmp; \
+			exit 1; \
+		fi; \
+		mv .local/kata.tar.gz.tmp .local/kata.tar.gz; \
+	fi
+	@if [ ! -f .local/vmlinux-$(KERNEL_ARCH) ] || [ "$$(shasum -a 256 .local/vmlinux-$(KERNEL_ARCH) | awk '{print $$1}')" != "$(KATA_KERNEL_SHA256)" ]; then \
+		tar -zxf .local/kata.tar.gz -C .local/ --strip-components=1; \
+		cp -L .local/opt/kata/share/kata-containers/vmlinux.container .local/vmlinux-$(KERNEL_ARCH); \
+		actual=$$(shasum -a 256 .local/vmlinux-$(KERNEL_ARCH) | awk '{print $$1}'); \
+		if [ "$$actual" != "$(KATA_KERNEL_SHA256)" ]; then \
+			echo "ERROR: kata kernel checksum mismatch" >&2; \
+			echo "  expected: $(KATA_KERNEL_SHA256)" >&2; \
+			echo "  actual:   $$actual" >&2; \
+			exit 1; \
+		fi; \
+	fi
+	@if [ ! -f bin/vmlinux-$(KERNEL_ARCH) ]; then \
+		cp .local/vmlinux-$(KERNEL_ARCH) bin/vmlinux-$(KERNEL_ARCH); \
+	fi
 
 .PHONY: fetch-cloud-hypervisor
 fetch-cloud-hypervisor:
@@ -517,7 +573,7 @@ fetch-runc:
 	@mv $(RUNC_BIN).tmp $(RUNC_BIN)
 
 .PHONY: check
-check: swift-fmt-check check-licenses
+check: swift-fmt-check check-licenses core-check-deps
 
 .PHONY: fmt
 fmt: swift-fmt update-licenses
@@ -587,3 +643,4 @@ clean: cleanlinux
 	@rm -rf $(COV_REPORT_DIR)
 	@$(SWIFT) package clean
 	@"$(MAKE)" -C vminitd clean
+	@"$(MAKE)" -C ContainerizationCore clean

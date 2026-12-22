@@ -54,7 +54,18 @@ extension EXT4 {
             }
 
             deinit {
+                // Detach descendants bottom-up, so freeing a deep tree doesn't use stack space in proportion
+                // to its depth. A node that is still referenced elsewhere keeps its children; its own deinit
+                // detaches them later.
+                var pending = Array(self.childrenByName.values)
                 self.childrenByName.removeAll()
+                while var nodePtr = pending.popLast() {
+                    guard isKnownUniquelyReferenced(&nodePtr) else {
+                        continue
+                    }
+                    pending.append(contentsOf: nodePtr.pointee.childrenByName.values)
+                    nodePtr.pointee.childrenByName.removeAll()
+                }
                 self.blocks = nil
                 self.additionalBlocks = nil
                 self.link = nil

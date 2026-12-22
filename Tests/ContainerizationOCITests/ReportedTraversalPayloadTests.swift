@@ -115,7 +115,7 @@ struct ReportedTraversalPayloadTests {
 
         // The victim sits outside the output layout entirely.
         let victim = dir.appendingPathComponent("authorized_keys")
-        let original = "ssh-ed25519 ORIGINAL"
+        let original = "ORIGINAL victim content"
         try Data(original.utf8).write(to: victim)
 
         let out = dir.appendingPathComponent("out")

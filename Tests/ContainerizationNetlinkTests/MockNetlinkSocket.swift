@@ -16,7 +16,7 @@
 
 //
 
-@testable import ContainerizationNetlink
+@testable import CoreNetlink
 
 class MockNetlinkSocket: NetlinkSocket {
     static let ENOMEM: Int32 = 12

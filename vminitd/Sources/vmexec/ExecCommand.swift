@@ -15,8 +15,8 @@
 //===----------------------------------------------------------------------===//
 
 import ArgumentParser
-import ContainerizationOCI
 import ContainerizationOS
+import CoreOCI
 import FoundationEssentials
 import LCShim
 import Logging
@@ -45,7 +45,7 @@ struct ExecCommand: ParsableCommand {
             let src = URL(fileURLWithPath: processPath)
             let processBytes = try Data(contentsOf: src)
             let process = try JSONDecoder().decode(
-                ContainerizationOCI.Process.self,
+                CoreOCI.Process.self,
                 from: processBytes
             )
             try execInNamespaces(process: process)
@@ -61,7 +61,7 @@ struct ExecCommand: ParsableCommand {
         }
     }
 
-    private func execInNamespaces(process: ContainerizationOCI.Process) throws {
+    private func execInNamespaces(process: CoreOCI.Process) throws {
         let syncPipe = FileDescriptor(rawValue: 3)
         let ackPipe = FileDescriptor(rawValue: 4)
 
@@ -158,7 +158,7 @@ struct ExecCommand: ParsableCommand {
             try App.setRLimits(rlimits: process.rlimits)
 
             // Prepare capabilities (before user change)
-            let preparedCaps = try App.prepareCapabilities(capabilities: process.capabilities ?? ContainerizationOCI.LinuxCapabilities())
+            let preparedCaps = try App.prepareCapabilities(capabilities: process.capabilities ?? CoreOCI.LinuxCapabilities())
 
             // Change stdio to be owned by the requested user.
             try App.fixStdioPerms(user: process.user)

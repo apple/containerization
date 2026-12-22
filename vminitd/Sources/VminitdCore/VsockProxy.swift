@@ -18,6 +18,7 @@
 
 import ContainerizationIO
 import ContainerizationOS
+import CoreProcess
 import Foundation
 import LCShim
 import Logging
@@ -237,8 +238,8 @@ extension VsockProxy {
                     )
 
                     do {
-                        try ProcessSupervisor.default.unregisterFd(clientFile.fileDescriptor)
-                        try ProcessSupervisor.default.unregisterFd(serverFile.fileDescriptor)
+                        try FdPoller.default.unregisterFd(clientFile.fileDescriptor)
+                        try FdPoller.default.unregisterFd(serverFile.fileDescriptor)
                         try conn.close()
                         try relayTo.close()
                     } catch {
@@ -250,7 +251,7 @@ extension VsockProxy {
                 // Callbacks can read or close either socket, so finish both registrations first.
                 let registrationLock = Mutex(())
                 registrationLock.withLock { _ in
-                    try! ProcessSupervisor.default.registerFd(clientFile.fileDescriptor, mask: [.input, .output]) { mask in
+                    try! FdPoller.default.registerFd(clientFile.fileDescriptor, mask: [.input, .output]) { mask in
                         registrationLock.withLock { _ in
                             if mask.isHangup {
                                 eofFromServer = true
@@ -283,7 +284,7 @@ extension VsockProxy {
                         }
                     }
 
-                    try! ProcessSupervisor.default.registerFd(serverFile.fileDescriptor, mask: [.input, .output]) { mask in
+                    try! FdPoller.default.registerFd(serverFile.fileDescriptor, mask: [.input, .output]) { mask in
                         registrationLock.withLock { _ in
                             if mask.isHangup {
                                 eofFromClient = true
