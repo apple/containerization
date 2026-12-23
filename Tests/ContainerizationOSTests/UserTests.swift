@@ -150,4 +150,54 @@ final class UsersTests {
             #expect(testCase.expect.shell == user.shell)
         }
     }
+
+    @Test
+    func testExecUserSkipsMalformedEntries() throws {
+        let passwordContent = """
+            broken:x:1000
+            baduid:x:abc:1:baduid:/home/baduid:/bin/sh
+            root:x:0:0:root:/root:/bin/bash
+            platform:x:1001:1001:Platform:/home/platform:/bin/sh
+            """
+
+        let groupContent = """
+            broken:x
+            badgid:x:abc:platform
+            root:x:0:
+            audio:x:29:platform
+            """
+
+        let fileManager = FileManager.default
+        let tempDir = fileManager.uniqueTemporaryDirectory()
+        defer { try? fileManager.removeItem(at: tempDir) }
+        let passwdPath = tempDir.appending(path: "etc/passwd")
+        let groupPath = tempDir.appending(path: "etc/group")
+        try Self.createFile(path: passwdPath, content: passwordContent.data(using: .ascii)!)
+        try Self.createFile(path: groupPath, content: groupContent.data(using: .ascii)!)
+
+        let testCases: [TestCase] = [
+            .init("", .init(uid: 0, gid: 0, sgids: [], home: "/root", shell: "/bin/bash"), false),
+            .init("root", .init(uid: 0, gid: 0, sgids: [], home: "/root", shell: "/bin/bash"), false),
+            .init("0", .init(uid: 0, gid: 0, sgids: [], home: "/root", shell: "/bin/bash"), false),
+            .init("1000:1000", .init(uid: 1000, gid: 1000, sgids: [], home: "/", shell: ""), false),
+            .init("platform", .init(uid: 1001, gid: 1001, sgids: [29], home: "/home/platform", shell: "/bin/sh"), false),
+            .init("platform:audio", .init(uid: 1001, gid: 29, sgids: [29], home: "/home/platform", shell: "/bin/sh"), false),
+        ]
+
+        for testCase in testCases {
+            let user = try User.getExecUser(userString: testCase.userString, passwdPath: passwdPath, groupPath: groupPath)
+            #expect(testCase.expect.uid == user.uid)
+            #expect(testCase.expect.gid == user.gid)
+            #expect(testCase.expect.home == user.home)
+            #expect(testCase.expect.sgids == user.sgids)
+            #expect(testCase.expect.shell == user.shell)
+        }
+
+        // A malformed entry must not resolve when it is the one requested.
+        for userString in ["broken", "baduid", "root:broken", "root:badgid"] {
+            #expect(throws: User.Error.self) {
+                try User.getExecUser(userString: userString, passwdPath: passwdPath, groupPath: groupPath)
+            }
+        }
+    }
 }

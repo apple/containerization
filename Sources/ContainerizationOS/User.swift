@@ -127,10 +127,13 @@ extension User {
     }
 
     /// Parse the contents of the passwd file with a provided filter function.
+    /// Malformed entries are skipped, so that they do not prevent the lookup of other entries.
     static func parsePasswd(passwdFile: URL, filter: ((User) -> Bool)? = nil) throws -> [User] {
         var users: [User] = []
         try self.parse(file: passwdFile) { line in
-            let user = try User(rawString: line)
+            guard let user = try? User(rawString: line) else {
+                return
+            }
             if let filter {
                 guard filter(user) else {
                     return
@@ -142,10 +145,13 @@ extension User {
     }
 
     /// Parse the contents of the group file with a provided filter function.
+    /// Malformed entries are skipped, so that they do not prevent the lookup of other entries.
     static func parseGroup(groupFile: URL, filter: ((Group) -> Bool)? = nil) throws -> [Group] {
         var groups: [Group] = []
         try self.parse(file: groupFile) { line in
-            let group = try Group(rawString: line)
+            guard let group = try? Group(rawString: line) else {
+                return
+            }
             if let filter {
                 guard filter(group) else {
                     return
