@@ -157,6 +157,15 @@ struct AuthenticateChallenge: Equatable {
     }
 }
 
+struct ParsedAuthenticateChallenges {
+    var challenges: [AuthenticateChallenge] = []
+    var hasRejectedBearer = false
+
+    var offersBearer: Bool {
+        hasRejectedBearer || challenges.contains { $0.type == "bearer" }
+    }
+}
+
 extension RegistryClient {
     /// Query parameters for a token request.
     ///
@@ -251,53 +260,132 @@ extension RegistryClient {
     }
 
     internal func createTokenRequest(parsing authenticateHeaders: [String]) throws -> TokenRequest {
+        try createTokenRequest(from: Self.parseWWWAuthenticateHeaders(headers: authenticateHeaders))
+    }
+
+    internal func createTokenRequest(from parsed: ParsedAuthenticateChallenges) throws -> TokenRequest {
         guard base.scheme == "https" else {
             throw Error.insecureCredentialExchange(message: "registry \(host()) requested authentication over an insecure connection")
         }
-        let parsedHeaders = Self.parseWWWAuthenticateHeaders(headers: authenticateHeaders)
-        let bearerChallenge = parsedHeaders.first { $0.type == "Bearer" }
-        guard let bearerChallenge else {
-            throw ContainerizationError(.invalidArgument, message: "missing Bearer challenge in \(TokenRequest.authenticateHeaderName) header")
+        let headerName = TokenRequest.authenticateHeaderName
+        guard parsed.offersBearer else {
+            let offeredSchemes = parsed.challenges.map(\.type)
+                .filter { $0.wholeMatch(of: Self.httpToken) != nil }
+                .joined(separator: ", ")
+            throw ContainerizationError(.invalidArgument, message: "missing Bearer challenge in \(headerName) header. Server offered schemes: [\(offeredSchemes)]")
         }
-        guard let realm = bearerChallenge.realm else {
-            throw ContainerizationError(.invalidArgument, message: "cannot parse realm from \(TokenRequest.authenticateHeaderName) header")
+        let bearerChallenges = parsed.challenges.filter { $0.type == "bearer" }
+        guard !bearerChallenges.isEmpty else {
+            throw ContainerizationError(.invalidArgument, message: "invalid Bearer challenge in \(headerName) header")
         }
-        let scope = bearerChallenge.scope
-        let tokenRequest = TokenRequest(realm: realm, service: bearerChallenge.service, clientId: self.clientID, scope: scope)
-        return tokenRequest
+        guard let challenge = bearerChallenges.first(where: { $0.realm?.isEmpty == false }), let realm = challenge.realm else {
+            throw ContainerizationError(.invalidArgument, message: "cannot parse realm from \(headerName) header")
+        }
+        return TokenRequest(realm: realm, service: challenge.service, clientId: self.clientID, scope: challenge.scope)
     }
 
-    internal static func parseWWWAuthenticateHeaders(headers: [String]) -> [AuthenticateChallenge] {
-        var parsed: [String: [String: String]] = [:]
-        for challenge in headers {
-            let trimmedChallenge = challenge.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = trimmedChallenge.split(separator: " ", maxSplits: 1)
-            guard parts.count == 2 else {
+    // RFC 9110, Sections 5.6.2 and 11.1.
+    private static var httpToken: Regex<Substring> {
+        /[A-Za-z0-9!#$%&'*+.^_`|~-]+/.matchingSemantics(.unicodeScalar)
+    }
+
+    internal static func parseWWWAuthenticateHeaders(headers: [String]) -> ParsedAuthenticateChallenges {
+        let authParameter = /([^ \t=]+)[ \t]*=[ \t]*(.*)/.matchingSemantics(.unicodeScalar)
+        let token68 = #/[A-Za-z0-9._~+/-]+=*/#.matchingSemantics(.unicodeScalar)
+        var parsed = ParsedAuthenticateChallenges()
+
+        var scheme: String?
+        var parameters: [String: String] = [:]
+        var rejected = false
+
+        func finishChallenge() {
+            guard let scheme else { return }
+            if rejected {
+                parsed.hasRejectedBearer = parsed.hasRejectedBearer || scheme == "bearer"
+            } else {
+                parsed.challenges.append(.init(type: scheme, values: parameters))
+            }
+        }
+
+        // Repeated fields form one list. A parameter can continue the preceding field's challenge.
+        for component in headers.lazy.flatMap(authChallengeComponents) {
+            let field = Substring(component.trimmingCharacters(in: .whitespaces))
+            guard !field.isEmpty else { continue }
+
+            var parameter = field.wholeMatch(of: authParameter)
+            if parameter == nil {
+                finishChallenge()
+                let parts = field.split(maxSplits: 1) { $0 == " " || $0 == "\t" }
+                scheme = parts.first.map { asciiLowercased($0) }
+                parameters.removeAll(keepingCapacity: true)
+                rejected = false
+                guard parts.count == 2 else { continue }
+                let payload = parts[1].drop(while: { $0 == " " || $0 == "\t" })
+                if payload.wholeMatch(of: token68) != nil { continue }
+                parameter = payload.wholeMatch(of: authParameter)
+            } else if parameters.isEmpty {
+                // A comma can continue a parameter list only after its first name=value pair.
+                rejected = true
                 continue
             }
-            guard let scheme = parts.first else {
+
+            guard let match = parameter,
+                match.1.wholeMatch(of: httpToken) != nil,
+                let value = authParameterValue(match.2)
+            else {
+                rejected = true
                 continue
             }
-            var params: [String: String] = [:]
-            let header = String(parts[1])
-            let pattern = #"(\w+)="([^"]+)"#
-            let regex = try! NSRegularExpression(pattern: pattern, options: [])
-            let matches = regex.matches(in: header, options: [], range: NSRange(header.startIndex..., in: header))
-            for match in matches {
-                if let keyRange = Range(match.range(at: 1), in: header),
-                    let valueRange = Range(match.range(at: 2), in: header)
-                {
-                    let key = String(header[keyRange])
-                    let value = String(header[valueRange])
-                    params[key] = value
-                }
+            let name = asciiLowercased(match.1)
+            guard parameters[name] == nil else {
+                rejected = true
+                continue
             }
-            parsed[String(scheme)] = params
+            parameters[name] = value
         }
-        var parsedChallenges: [AuthenticateChallenge] = []
-        for (type, values) in parsed {
-            parsedChallenges.append(.init(type: type, values: values))
+        finishChallenge()
+
+        return parsed
+    }
+
+    /// Commas delimit list elements only outside quoted parameter values.
+    private static func authChallengeComponents(_ header: String) -> [Substring] {
+        var components: [Substring] = []
+        var start = header.startIndex
+        var quoted = false
+        var escaped = false
+        for index in header.unicodeScalars.indices {
+            let scalar = header.unicodeScalars[index]
+            if escaped {
+                escaped = false
+            } else if quoted && scalar == "\\" {
+                escaped = true
+            } else if scalar == "\"" {
+                quoted.toggle()
+            } else if !quoted && scalar == "," {
+                components.append(header[start..<index])
+                start = header.unicodeScalars.index(after: index)
+            }
         }
-        return parsedChallenges
+        components.append(header[start...])
+        return components
+    }
+
+    private static func authParameterValue(_ value: Substring) -> String? {
+        if value.wholeMatch(of: httpToken) != nil {
+            return String(value)
+        }
+        let quotedString = #/"((?:[^"\\]|\\.)*)"/#.matchingSemantics(.unicodeScalar)
+        guard let match = value.wholeMatch(of: quotedString) else { return nil }
+        return match.1.replacingOccurrences(of: #"\\(.)"#, with: "$1", options: .regularExpression)
+    }
+
+    private static func asciiLowercased(_ token: Substring) -> String {
+        let uppercase = UInt8(ascii: "A")...UInt8(ascii: "Z")
+        let lowercaseOffset = UInt8(ascii: "a") - UInt8(ascii: "A")
+        let bytes = token.utf8.map { byte in
+            uppercase.contains(byte) ? byte + lowercaseOffset : byte
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }

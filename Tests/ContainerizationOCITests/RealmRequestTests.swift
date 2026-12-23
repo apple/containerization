@@ -271,14 +271,20 @@ struct RealmRequestTests {
         return RegistryClient(host: "127.0.0.1", scheme: "https", port: port, authentication: authentication, retryOptions: nil, tlsConfiguration: tls)
     }
 
-    /// The `registry:3` shape: Basic challenge, no Bearer.
-    @Test(.timeLimit(.minutes(1)), .enabled(if: loopbackIsDirect))
-    func basicChallengeIsAnsweredOnceOverTLS() async throws {
+    /// The `registry:3` and Sonatype Nexus (`BASIC`) shape: Basic challenge (any case), no Bearer.
+    @Test(
+        .timeLimit(.minutes(1)),
+        .enabled(if: loopbackIsDirect),
+        arguments: ["Basic", "BASIC", "basic"]
+    )
+    func basicChallengeIsAnsweredOnceOverTLS(scheme: String) async throws {
+        let challenge =
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(scheme) realm=\"Registry Realm\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         let registry = try RecordingTLSServer.start { head in
             if head.contains("Authorization: Basic ") {
                 return "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             }
-            return basicChallenge
+            return challenge
         }
         defer { registry.stop() }
 
@@ -289,6 +295,76 @@ struct RealmRequestTests {
         #expect(registry.seen.count == 2, "expected one unauthenticated request and exactly one retry")
         #expect(registry.seen.first?.contains("Authorization") == false, "credentials must not be sent before the challenge")
         #expect(registry.seen.last?.contains(basic) == true, "the retry must carry the Basic credentials")
+    }
+
+    @Test(.timeLimit(.minutes(1)), .enabled(if: loopbackIsDirect))
+    func combinedChallengesPreferBearer() async throws {
+        let token = "issued-token"
+        let registry = try RecordingTLSServer.start { head in
+            if head.hasPrefix("GET /token?") {
+                let body = #"{"token":"\#(token)"}"#
+                return "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            }
+            if head.contains("Authorization: Bearer \(token)") {
+                return "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            }
+            let host = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("host: ") }?.dropFirst(6) ?? ""
+            let challenge = #"Basic realm="Registry", Bearer realm="https://\#(host)/token""#
+            return "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(challenge)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        defer { registry.stop() }
+
+        let client = Self.insecureTLSClient(port: registry.port, authentication: BasicAuthentication(username: "deploy", password: "secret"))
+        try await client.ping()
+
+        #expect(registry.seen.count == 3)
+        #expect(registry.seen.contains { $0.hasPrefix("GET /token?") })
+        #expect(registry.seen.last?.contains("Authorization: Bearer \(token)") == true)
+        #expect(!registry.seen.contains { $0.hasPrefix("GET /v2/ ") && $0.contains("Authorization: Basic ") })
+    }
+
+    @Test(.timeLimit(.minutes(1)), .enabled(if: loopbackIsDirect))
+    func rejectedBearerChallengeDoesNotFallBackToBasic() async throws {
+        let challenge = #"Basic realm="Registry", Bearer realm="one", Realm="two""#
+        let registry = try RecordingTLSServer.start { _ in
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(challenge)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        defer { registry.stop() }
+
+        let client = Self.insecureTLSClient(port: registry.port, authentication: BasicAuthentication(username: "deploy", password: "secret"))
+        let error = await #expect(throws: RegistryClient.Error.self) { try await client.ping() }
+
+        guard case .invalidStatus(_, let status, let reason) = error else {
+            Issue.record("expected invalidStatus, got \(String(describing: error))")
+            return
+        }
+        #expect(status == .unauthorized)
+        #expect(reason?.contains("invalid Bearer challenge") == true)
+        #expect(registry.seen.count == 1)
+        #expect(registry.seen.first?.contains("Authorization:") == false)
+    }
+
+    @Test(
+        .timeLimit(.minutes(1)),
+        .enabled(if: loopbackIsDirect),
+        arguments: [
+            ["Basic"],
+            [#"Basic charset="UTF-8""#],
+            [#"Basic, realm="Registry""#],
+            ["Basic", #"realm="Registry""#],
+        ]
+    )
+    func basicWithoutRealmDoesNotSendCredentials(headers: [String]) async throws {
+        let challenge = headers.joined(separator: "\r\nWWW-Authenticate: ")
+        let registry = try RecordingTLSServer.start { _ in
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(challenge)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        defer { registry.stop() }
+
+        let client = Self.insecureTLSClient(port: registry.port, authentication: BasicAuthentication(username: "deploy", password: "secret"))
+        _ = await #expect(throws: RegistryClient.Error.self) { try await client.ping() }
+        #expect(registry.seen.count == 1)
+        #expect(!registry.seen.contains { $0.contains("Authorization:") })
     }
 
     @Test(.timeLimit(.minutes(1)), .enabled(if: loopbackIsDirect))
