@@ -54,7 +54,7 @@ public final class ArchiveReader {
     /// A pointer to the underlying `archive` C structure.
     var underlying: OpaquePointer?
     /// The file handle associated with the archive file being read.
-    let fileHandle: FileHandle?
+    let fileHandle: FileHandle
     private var tempFile: URL?
     private var streamFailure: ArchiveError?
 
@@ -90,14 +90,14 @@ public final class ArchiveReader {
     }
 
     private init(format: Format, zstdFile: URL) throws {
+        let fileHandle = try FileHandle(forReadingFrom: zstdFile)
         self.underlying = archive_read_new()
-        self.fileHandle = nil
+        self.fileHandle = fileHandle
 
         try archive_read_set_format(underlying, format.code)
             .checkOk(elseThrow: .unableToSetFormat(format.code, format))
 
-        let source = try FileHandle(forReadingFrom: zstdFile)
-        try ZstdArchiveSource.open(archive: underlying, source: source)
+        try ZstdArchiveSource.open(archive: underlying, source: fileHandle)
             .checkOk(elseThrow: { .unableToOpenArchive($0) })
     }
 
@@ -126,7 +126,7 @@ public final class ArchiveReader {
         try handle.seek(toOffset: 0)
 
         self.underlying = archive_read_new()
-        self.fileHandle = isZstd ? nil : handle
+        self.fileHandle = handle
 
         try archive_read_support_filter_all(underlying)
             .checkOk(elseThrow: .failedToDetectFilter)
@@ -153,11 +153,27 @@ public final class ArchiveReader {
 
     deinit {
         archive_read_free(underlying)
-        try? fileHandle?.close()
+        try? fileHandle.close()
 
         if let tempFile {
             try? FileManager.default.removeItem(at: tempFile.deletingLastPathComponent())
         }
+    }
+}
+
+extension ArchiveReader {
+    /// The size of the archive file.
+    package func fileSize() throws -> Int64 {
+        var st = stat()
+        guard fstat(fileHandle.fileDescriptor, &st) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return Int64(st.st_size)
+    }
+
+    /// The number of bytes read from the archive file so far, before any decompression.
+    package func bytesRead() throws -> Int64 {
+        Int64(try fileHandle.offset())
     }
 }
 

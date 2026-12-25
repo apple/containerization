@@ -41,13 +41,11 @@ final class ZstdArchiveSource {
         ZSTD_freeDStream(stream)
         input.deallocate()
         output.deallocate()
-        try? source.close()
     }
 
-    /// Opens `archive` on `source`.
+    /// Opens `archive` on `source`. The caller closes `source` after it frees `archive`.
     static func open(archive: OpaquePointer?, source: FileHandle) -> CInt {
         guard let stream = ZSTD_createDStream(), ZSTD_isError(ZSTD_initDStream(stream)) == 0 else {
-            try? source.close()
             return ARCHIVE_FATAL
         }
         let client = ZstdArchiveSource(source: source, stream: stream)

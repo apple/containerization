@@ -24,43 +24,43 @@ private typealias Hardlinks = [FilePath: FilePath]
 
 extension EXT4.Formatter {
     /// Unpack the provided archive on to the ext4 filesystem.
+    ///
+    /// `progress` receives the size of each unpacked file, and no totals.
     public func unpack(reader: ArchiveReader, progress: ProgressHandler? = nil) async throws {
         try await self.unpackEntries(reader: reader, progress: progress)
     }
 
+    /// Unpack the provided archive on to the ext4 filesystem.
+    ///
+    /// `progress` receives the bytes read from the archive file. They add up to `archiveSize`, which the
+    /// caller includes in the total it reports.
+    package func unpack(reader: ArchiveReader, archiveSize: Int64, progress: ProgressHandler?) async throws {
+        try await self.unpackEntries(reader: reader, archiveSize: archiveSize, progress: progress)
+    }
+
     /// Unpack an archive at the source URL on to the ext4 filesystem.
+    ///
+    /// `progress` receives the size of the archive file as the total, and then the bytes read from it.
     public func unpack(
         source: URL,
         format: ContainerizationArchive.Format = .paxRestricted,
         compression: ContainerizationArchive.Filter = .gzip,
         progress: ProgressHandler? = nil
     ) async throws {
-        if let progress {
-            // First pass: scan headers to get totals (fast, metadata only)
-            let totals = try Self.scanArchiveHeaders(format: format, filter: compression, file: source)
-            var totalEvents: [ProgressEvent] = []
-            if totals.size > 0 {
-                totalEvents.append(.addTotalSize(totals.size))
-            }
-            if totals.items > 0 {
-                totalEvents.append(.addTotalItems(totals.items))
-            }
-            if !totalEvents.isEmpty {
-                await progress(totalEvents)
-            }
-        }
-
-        // Unpack pass
         let reader = try ArchiveReader(
             format: format,
             filter: compression,
             file: source
         )
-        try await self.unpackEntries(reader: reader, progress: progress)
+        let archiveSize = try reader.fileSize()
+        if let progress {
+            await progress([.addTotalSize(archiveSize)])
+        }
+        try await self.unpackEntries(reader: reader, archiveSize: archiveSize, progress: progress)
     }
 
     /// Scan archive headers to count the total number of bytes in regular files
-    /// and the total number of entries.
+    /// and the total number of entries. This reads and decompresses the whole archive.
     public static func scanArchiveHeaders(
         format: ContainerizationArchive.Format,
         filter: ContainerizationArchive.Filter,
@@ -82,7 +82,8 @@ extension EXT4.Formatter {
     }
 
     /// Core unpack logic. When `progress` is nil the handler calls are skipped.
-    private func unpackEntries(reader: ArchiveReader, progress: ProgressHandler?) async throws {
+    /// The reported sizes are bytes read from the archive file if `archiveSize` is set, and file sizes otherwise.
+    private func unpackEntries(reader: ArchiveReader, archiveSize: Int64? = nil, progress: ProgressHandler?) async throws {
         var hardlinks: Hardlinks = [:]
         // Allocate a single 128KiB reusable buffer for all files to minimize allocations
         // and reduce the number of read calls to libarchive.
@@ -90,8 +91,16 @@ extension EXT4.Formatter {
         let reusableBuffer = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: bufferSize)
         defer { reusableBuffer.deallocate() }
 
+        var reportedBytes: Int64 = 0
         for (entry, streamReader) in reader.makeStreamingIterator() {
             try Task.checkCancellation()
+            if let progress, let archiveSize {
+                let bytesRead = min(try reader.bytesRead(), archiveSize)
+                if bytesRead > reportedBytes {
+                    await progress([.addSize(bytesRead - reportedBytes)])
+                    reportedBytes = bytesRead
+                }
+            }
             guard let pathEntry = entry.path else {
                 continue
             }
@@ -141,7 +150,7 @@ extension EXT4.Formatter {
                     uid: entry.owner,
                     gid: entry.group, xattrs: entry.xattrs, fileBuffer: reusableBuffer)
 
-                if let progress, let size = entry.size {
+                if let progress, archiveSize == nil, let size = entry.size {
                     await progress([.addSize(Int64(size))])
                 }
             case .symbolicLink:
@@ -172,6 +181,10 @@ extension EXT4.Formatter {
             if let resolvedTarget = try hardlinks.resolve(path) {
                 try self.link(link: path, target: resolvedTarget)
             }
+        }
+        // The last file and any padding after it have not been reported yet.
+        if let progress, let archiveSize, archiveSize > reportedBytes {
+            await progress([.addSize(archiveSize - reportedBytes)])
         }
     }
 
