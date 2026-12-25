@@ -73,7 +73,8 @@ public struct EXT4Unpacker: Unpacker {
     ///   - image: The image to unpack.
     ///   - platform: The platform content to unpack.
     ///   - path: The path to the directory where the filesystem will be created.
-    ///   - progress: The progress handler to invoke as the unpacking progresses.
+    ///   - progress: The progress handler to invoke as the unpacking progresses. Sizes are the bytes of the
+    ///     layer files, compressed if the layers are. There is no total for the number of items.
     public func unpack(
         _ image: Image,
         for platform: Platform,
@@ -97,33 +98,18 @@ public struct EXT4Unpacker: Unpacker {
         )
 
         // Resolve layer paths upfront.
-        var resolvedLayers: [(file: URL, filter: ContainerizationArchive.Filter)] = []
+        var resolvedLayers: [(file: URL, size: Int64, filter: ContainerizationArchive.Filter)] = []
         for layer in manifest.layers {
             try Task.checkCancellation()
             let content = try await image.getContent(digest: layer.digest)
             let compression = try compressionFilter(for: layer.mediaType)
-            resolvedLayers.append((file: content.path, filter: compression))
+            resolvedLayers.append((file: content.path, size: Int64(try content.size()), filter: compression))
         }
 
         if let progress {
-            var totalSize: Int64 = 0
-            var totalItems: Int = 0
-            for layer in resolvedLayers {
-                try Task.checkCancellation()
-                let totals = try EXT4.Formatter.scanArchiveHeaders(
-                    format: .paxRestricted, filter: layer.filter, file: layer.file)
-                totalSize += totals.size
-                totalItems += totals.items
-            }
-            var totalEvents: [ProgressEvent] = []
+            let totalSize = resolvedLayers.reduce(0) { $0 + $1.size }
             if totalSize > 0 {
-                totalEvents.append(.addTotalSize(totalSize))
-            }
-            if totalItems > 0 {
-                totalEvents.append(.addTotalItems(totalItems))
-            }
-            if !totalEvents.isEmpty {
-                await progress(totalEvents)
+                await progress([.addTotalSize(totalSize)])
             }
         }
 
@@ -134,7 +120,7 @@ public struct EXT4Unpacker: Unpacker {
                 filter: resolved.filter,
                 file: resolved.file
             )
-            try await filesystem.unpack(reader: reader, progress: progress)
+            try await filesystem.unpack(reader: reader, archiveSize: resolved.size, progress: progress)
         }
 
         try filesystem.close()

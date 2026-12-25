@@ -89,8 +89,7 @@ public struct SnapshotManager: Sendable {
     /// The file is shared, and nothing may write to it. To give it to a container, clone it
     /// with ``clone(_:for:to:)``. The snapshot stays until ``delete(keeping:)`` removes it.
     ///
-    /// Only the call that unpacks receives `progress` events. A `progress` handler also makes the
-    /// unpacker read every layer a second time, to compute totals.
+    /// Only the call that unpacks receives `progress` events.
     ///
     /// - Throws: A `ContainerizationError` with code `.unsupported` if `image` has no manifest
     ///   for `platform`.

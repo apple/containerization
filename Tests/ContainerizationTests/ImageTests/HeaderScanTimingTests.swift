@@ -113,7 +113,7 @@ struct ImageHeaderScanTimingTest {
         }
         print("  Unpack (no progress): \(unpackOnlyDuration)")
 
-        // 3. Full unpack with progress (includes header scan pass)
+        // 3. Full unpack with progress
         let tempDir2 = FileManager.default.uniqueTemporaryDirectory()
         let fsPath2 = FilePath(tempDir2.appendingPathComponent("with-progress.ext4.img", isDirectory: false))
         defer { try? FileManager.default.removeItem(at: tempDir2) }

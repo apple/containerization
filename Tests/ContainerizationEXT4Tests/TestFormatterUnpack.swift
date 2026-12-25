@@ -159,7 +159,7 @@ private actor ProgressCollector {
 
 struct UnpackProgressTest {
     @Test func progressReportsAccurateSizes() async throws {
-        // Create an archive with files of known sizes
+        // Create an archive with a known number of entries
         let tempDir = FileManager.default.uniqueTemporaryDirectory()
         let archivePath = tempDir.appendingPathComponent("test.tar.gz", isDirectory: false)
         let fsPath = FilePath(tempDir.appendingPathComponent("test.ext4.img", isDirectory: false))
@@ -172,7 +172,6 @@ struct UnpackProgressTest {
         let file1Data = Data(repeating: 0xAA, count: 1024)  // 1 KiB
         let file2Data = Data(repeating: 0xBB, count: 4096)  // 4 KiB
         let file3Data = Data(repeating: 0xCC, count: 512)  // 512 bytes
-        let expectedTotalSize: Int64 = 1024 + 4096 + 512  // 5632 bytes
 
         // Build the archive
         let archiver = try ArchiveWriter(
@@ -195,6 +194,8 @@ struct UnpackProgressTest {
             data: Data())
         try archiver.finishEncoding()
 
+        let archiveSize = Int64(try Data(contentsOf: archivePath).count)
+
         // Set up progress collection
         let collector = ProgressCollector()
         let shouldPrintProgress = ProcessInfo.processInfo.environment["PRINT_UNPACK_PROGRESS"] == "1"
@@ -216,7 +217,6 @@ struct UnpackProgressTest {
         let allEvents = await collector.allEvents()
 
         var reportedTotalSize: Int64 = 0
-        var reportedTotalItems: Int = 0
         var cumulativeSize: Int64 = 0
         var itemCount: Int = 0
 
@@ -224,8 +224,8 @@ struct UnpackProgressTest {
             switch event {
             case .addTotalSize(let value):
                 reportedTotalSize += value
-            case .addTotalItems(let value):
-                reportedTotalItems += value
+            case .addTotalItems:
+                Issue.record("The number of entries is not known before the archive is read")
             case .addSize(let value):
                 cumulativeSize += value
             case .addItems(let value):
@@ -234,34 +234,21 @@ struct UnpackProgressTest {
         }
 
         // Verify the progress contract
-        let expectedTotalItems: Int = 5  // 1 dir + 4 files
+        let expectedItems: Int = 5  // 1 dir + 4 files
         #expect(
-            reportedTotalSize == expectedTotalSize,
-            "Total size should be \(expectedTotalSize) bytes, got \(reportedTotalSize)")
+            reportedTotalSize == archiveSize,
+            "Total size should be the size of the archive file (\(archiveSize)), got \(reportedTotalSize)")
         #expect(
-            reportedTotalItems == expectedTotalItems,
-            "Total items should be \(expectedTotalItems), got \(reportedTotalItems)")
+            cumulativeSize == archiveSize,
+            "Cumulative size should equal the size of the archive file (\(archiveSize)), got \(cumulativeSize)")
         #expect(
-            cumulativeSize == expectedTotalSize,
-            "Cumulative size should equal total size (\(expectedTotalSize)), got \(cumulativeSize)")
-        #expect(
-            itemCount == expectedTotalItems,
-            "Should have processed \(expectedTotalItems) entries (1 dir + 4 files), got \(itemCount)")
+            itemCount == expectedItems,
+            "Should have processed \(expectedItems) entries (1 dir + 4 files), got \(itemCount)")
 
-        // Verify incremental progress: we should get separate add-size events for each file
         let addSizeEvents = allEvents.compactMap { event -> Int64? in
             guard case .addSize(let value) = event else { return nil }
             return value
         }
-        #expect(
-            addSizeEvents.count == 4,
-            "Should have 4 add-size events (one per file, including empty), got \(addSizeEvents.count)")
-
-        // Verify individual file sizes were reported correctly
-        let reportedSizes = addSizeEvents.sorted()
-        #expect(
-            reportedSizes == [0, 512, 1024, 4096],
-            "Individual file sizes should be [0, 512, 1024, 4096], got \(reportedSizes)")
 
         // Verify event-by-event behavior expected by clients:
         // total remains stable and written bytes are monotonic as progress updates arrive.
@@ -296,7 +283,7 @@ struct UnpackProgressTest {
             progressSnapshotCount == addSizeEvents.count,
             "Should produce one monotonic snapshot per add-size update")
 
-        // Verify totals come before incremental events (first pass before second pass)
+        // Verify the total comes before incremental events
         let totalSizeIndex = try #require(
             allEvents.firstIndex(where: {
                 guard case .addTotalSize = $0 else { return false }
@@ -312,22 +299,36 @@ struct UnpackProgressTest {
         #expect(
             totalSizeIndex < firstAddSizeIndex,
             "add-total-size should be reported before add-size events")
+    }
 
-        let totalItemsIndex = try #require(
-            allEvents.firstIndex(where: {
-                guard case .addTotalItems = $0 else { return false }
-                return true
-            }),
-            "add-total-items event should be present")
-        let firstAddItemsIndex = try #require(
-            allEvents.firstIndex(where: {
-                guard case .addItems = $0 else { return false }
-                return true
-            }),
-            "add-items event should be present")
-        #expect(
-            totalItemsIndex < firstAddItemsIndex,
-            "add-total-items should be reported before add-items events")
+    @Test func readerProgressReportsFileSizes() async throws {
+        let tempDir = FileManager.default.uniqueTemporaryDirectory()
+        let archivePath = tempDir.appendingPathComponent("test.tar.gz", isDirectory: false)
+        let fsPath = FilePath(tempDir.appendingPathComponent("test.ext4.img", isDirectory: false))
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let archiver = try ArchiveWriter(
+            configuration: ArchiveWriterConfiguration(format: .paxRestricted, filter: .gzip))
+        try archiver.open(file: archivePath)
+        let sizes: [Int64] = [1024, 0, 4096]
+        for (i, size) in sizes.enumerated() {
+            try archiver.writeEntry(
+                entry: WriteEntry.file(path: "/file\(i).bin", permissions: 0o644, size: size),
+                data: Data(repeating: 0xAA, count: Int(size)))
+        }
+        try archiver.finishEncoding()
+
+        let collector = ProgressCollector()
+        let formatter = try EXT4.Formatter(fsPath)
+        let reader = try ArchiveReader(format: .paxRestricted, filter: .gzip, file: archivePath)
+        try await formatter.unpack(reader: reader) { await collector.append($0) }
+        try formatter.close()
+
+        let reportedSizes = await collector.allEvents().compactMap { event -> Int64? in
+            guard case .addSize(let value) = event else { return nil }
+            return value
+        }
+        #expect(reportedSizes == sizes)
     }
 
     @Test func progressHandlerIsOptional() async throws {

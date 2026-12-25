@@ -174,7 +174,11 @@ let package = Package(
         ),
         .testTarget(
             name: "ContainerizationUnitTests",
-            dependencies: ["Containerization", "CloudHypervisor"],
+            dependencies: [
+                "Containerization",
+                "CloudHypervisor",
+                .product(name: "libzstd", package: "zstd"),
+            ],
             path: "Tests/ContainerizationTests",
             resources: [
                 .copy("ImageTests/Resources/scratch.tar"),
