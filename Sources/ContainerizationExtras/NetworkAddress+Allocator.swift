@@ -24,7 +24,7 @@ extension IPv4Address {
         return IndexedAddressAllocator(
             size: size,
             addressToIndex: { address in
-                guard address.value >= lower && address.value - lower <= UInt32(size) else {
+                guard address.value >= lower && Int(address.value - lower) < size else {
                     return nil
                 }
                 return Int(address.value - lower)
@@ -37,14 +37,14 @@ extension IPv4Address {
 extension UInt16 {
     /// Creates an allocator for TCP/UDP ports and other UInt16 values.
     public static func allocator(lower: UInt16, size: Int) throws -> any AddressAllocator<UInt16> {
-        guard 0xffff - lower + 1 >= size else {
+        guard size <= Int(UInt16.max - lower) + 1 else {
             throw AllocatorError.rangeExceeded
         }
 
         return IndexedAddressAllocator(
             size: size,
             addressToIndex: { address in
-                guard address >= lower && address <= lower + UInt16(size) else {
+                guard address >= lower && Int(address - lower) < size else {
                     return nil
                 }
                 return Int(address - lower)
@@ -57,14 +57,14 @@ extension UInt16 {
 extension UInt32 {
     /// Creates an allocator for vsock ports, or any UInt32 values.
     public static func allocator(lower: UInt32, size: Int) throws -> any AddressAllocator<UInt32> {
-        guard 0xffff_ffff - lower + 1 >= size else {
+        guard size <= Int(UInt32.max - lower) + 1 else {
             throw AllocatorError.rangeExceeded
         }
 
         return IndexedAddressAllocator(
             size: size,
             addressToIndex: { address in
-                guard address >= lower && address <= lower + UInt32(size) else {
+                guard address >= lower && Int(address - lower) < size else {
                     return nil
                 }
                 return Int(address - lower)
@@ -75,14 +75,14 @@ extension UInt32 {
 
     /// Creates a rotating allocator for vsock ports, or any UInt32 values.
     public static func rotatingAllocator(lower: UInt32, size: UInt32) throws -> any AddressAllocator<UInt32> {
-        guard 0xffff_ffff - lower + 1 >= size else {
+        guard size == 0 || UInt32.max - lower >= size - 1 else {
             throw AllocatorError.rangeExceeded
         }
 
         return RotatingAddressAllocator(
             size: size,
             addressToIndex: { address in
-                guard address >= lower && address <= lower + UInt32(size) else {
+                guard address >= lower && address - lower < size else {
                     return nil
                 }
                 return Int(address - lower)

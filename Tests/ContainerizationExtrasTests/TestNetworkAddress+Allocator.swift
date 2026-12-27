@@ -245,4 +245,61 @@ final class TestAddressAllocators {
         let third = try allocator.allocate()
         #expect(third == 5001)
     }
+
+    @Test
+    func testAddressPastRangeIsInvalid() throws {
+        let ipv4 = try IPv4Address.allocator(lower: 0xc0a8_4000, size: 2)
+        #expect(throws: AllocatorError.invalidAddress("192.168.64.2")) {
+            try ipv4.reserve(IPv4Address("192.168.64.2"))
+        }
+
+        let uint16 = try UInt16.allocator(lower: 1024, size: 3)
+        #expect(throws: AllocatorError.invalidAddress("1027")) {
+            try uint16.reserve(1027)
+        }
+
+        let uint32 = try UInt32.allocator(lower: 5000, size: 3)
+        #expect(throws: AllocatorError.invalidAddress("5003")) {
+            try uint32.release(5003)
+        }
+    }
+
+    @Test
+    func testRotatingAllocatorRejectsAddressPastRange() throws {
+        let allocator = try UInt32.rotatingAllocator(lower: 5000, size: 1)
+        #expect(throws: AllocatorError.invalidAddress("5001")) {
+            try allocator.release(5001)
+        }
+        #expect(try allocator.allocate() == 5000)
+        #expect(throws: AllocatorError.allocatorFull) {
+            try allocator.allocate()
+        }
+    }
+
+    @Test
+    func testAllocatorEndingAtMaximumValue() throws {
+        let uint16 = try UInt16.allocator(lower: 0xfff0, size: 16)
+        try uint16.reserve(0xffff)
+
+        let uint32 = try UInt32.allocator(lower: 0xffff_fff0, size: 16)
+        try uint32.reserve(0xffff_ffff)
+
+        let rotating = try UInt32.rotatingAllocator(lower: 0xffff_fff0, size: 16)
+        try rotating.reserve(0xffff_ffff)
+
+        let ipv4 = try IPv4Address.allocator(lower: 0, size: 1 << 32)
+        try ipv4.reserve(IPv4Address("255.255.255.255"))
+    }
+
+    @Test
+    func testAllocatorStartingAtZero() throws {
+        let uint16 = try UInt16.allocator(lower: 0, size: 1)
+        #expect(try uint16.allocate() == 0)
+
+        let uint32 = try UInt32.allocator(lower: 0, size: 1)
+        #expect(try uint32.allocate() == 0)
+
+        let rotating = try UInt32.rotatingAllocator(lower: 0, size: 1)
+        #expect(try rotating.allocate() == 0)
+    }
 }
