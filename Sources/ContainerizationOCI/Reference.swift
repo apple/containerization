@@ -156,14 +156,14 @@ public class Reference: CustomStringConvertible {
         let charset = CharacterSet(charactersIn: ".:")
         let splits = s.split(separator: "/", maxSplits: 1)
         guard splits.count == 2 else {
-            if s.starts(with: "localhost") {
+            if s == "localhost" || s.starts(with: "localhost:") {
                 return (s, "")
             }
             return (nil, s)
         }
         let _domain = String(splits[0])
         let _path = String(splits[1])
-        if _domain.starts(with: "localhost") || _domain.rangeOfCharacter(from: charset) != nil {
+        if _domain == "localhost" || _domain.rangeOfCharacter(from: charset) != nil {
             domain = _domain
             path = _path
         }

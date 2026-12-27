@@ -66,6 +66,10 @@ struct ReferenceParseTests {
             input: "registry.example.com/\(String(repeating: "a", count: 234))",
             domain: "registry.example.com",
             path: String(repeating: "a", count: 234)),
+        // A name that only starts with "localhost" is not a registry host.
+        ReferenceParseTestCase(input: "localhost-proxy", path: "localhost-proxy"),
+        ReferenceParseTestCase(input: "localhost-proxy:v1", path: "localhost-proxy", tag: "v1"),
+        ReferenceParseTestCase(input: "localhostuser/app:latest", path: "localhostuser/app", tag: "latest"),
     ])
     func validReferenceParse(testCase: ReferenceParseTestCase) async throws {
         #expect(throws: Never.self) {
