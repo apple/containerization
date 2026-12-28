@@ -13,6 +13,9 @@
 # limitations under the License.
 
 KSOURCE ?= https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.5.tar.xz
+# SHA256 of the tarball above, from the PGP-signed sha256sums.asc in the same kernel.org directory. Bump alongside
+# KSOURCE, and set both when overriding KSOURCE.
+KSOURCE_SHA256 ?= 189d1f409cef8d0d234210e04595172df392f8cb297e14b447ed95720e2fd940
 KIMAGE ?= kernel-build:0.1
 MAKEFILE_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 GIT_VERSION := $(shell git -C $(MAKEFILE_DIR) rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
@@ -47,11 +50,27 @@ all: kernel-install
 kernel-build-image:
 	container build $(MAKEFILE_DIR)/image -f $(MAKEFILE_DIR)/image/Dockerfile -t ${KIMAGE}
 
+.PHONY: kernel-source
+kernel-source:
+	@# Check the tarball every time, so a copy left by an earlier run is never trusted. Download it to a .tmp path and
+	@# only move it into place after the checksum passes.
+	@if [ -f $(MAKEFILE_DIR)/source.tar.xz ] && [ "$$(shasum -a 256 $(MAKEFILE_DIR)/source.tar.xz | awk '{print $$1}')" = "$(KSOURCE_SHA256)" ]; then \
+		true; \
+	else \
+		curl -fSsL -o $(MAKEFILE_DIR)/source.tar.xz.tmp ${KSOURCE} || { rm -f $(MAKEFILE_DIR)/source.tar.xz.tmp; exit 1; }; \
+		actual=$$(shasum -a 256 $(MAKEFILE_DIR)/source.tar.xz.tmp | awk '{print $$1}'); \
+		if [ "$$actual" != "$(KSOURCE_SHA256)" ]; then \
+			echo "ERROR: kernel source checksum mismatch" >&2; \
+			echo "  expected: $(KSOURCE_SHA256)" >&2; \
+			echo "  actual:   $$actual" >&2; \
+			rm -f $(MAKEFILE_DIR)/source.tar.xz.tmp; \
+			exit 1; \
+		fi; \
+		mv $(MAKEFILE_DIR)/source.tar.xz.tmp $(MAKEFILE_DIR)/source.tar.xz; \
+	fi
+
 .PHONY: kernel-build
-kernel-build:
-ifeq (,$(wildcard $(MAKEFILE_DIR)/source.tar.xz))
-	curl -SsL -o $(MAKEFILE_DIR)/source.tar.xz ${KSOURCE}
-endif
+kernel-build: kernel-source
 	container run \
 		--cpus 8 \
 		--rm \

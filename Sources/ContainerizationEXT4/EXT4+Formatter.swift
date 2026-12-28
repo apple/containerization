@@ -161,34 +161,86 @@ extension EXT4 {
             if targetInode.mode.isDir() {
                 throw Error.cannotCreateHardlinksToDirTarget(link)
             }
+            // The link count is 16 bits wide and a layer can contain any number of links to one file.
+            guard targetInode.linksCount < EXT4.MaxLinks else {
+                throw Error.maximumLinksExceeded(target)
+            }
+            // The count goes up before `link` is unlinked, not after. If `link` is another name for the target, or a
+            // directory that holds it, the unlink would otherwise free the target's inode.
             targetInode.linksCount += 1
             targetInodePtr.pointee = targetInode
-            let parentPath: FilePath = link.dir
-            if self.tree.lookup(path: link) != nil {
-                try self.unlink(path: link)
+            do {
+                let parentPath: FilePath = link.dir
+                if self.tree.lookup(path: link) != nil {
+                    try self.unlink(path: link)
+                }
+                let parentTreeNodePtr = try self.createDirectories(at: parentPath)
+                let parentTreeNode = parentTreeNodePtr.pointee
+                let parentInodePtr = self.inodes[Int(parentTreeNode.inode) - 1]
+                let parentInode = parentInodePtr.pointee
+                guard parentInode.linksCount < EXT4.MaxLinks else {
+                    throw Error.maximumLinksExceeded(parentPath)
+                }
+                let linkTreeNodePtr = Ptr(
+                    FileTree.FileTreeNode(
+                        inode: targetNode.inode,
+                        name: link.base,
+                        parent: parentTreeNodePtr,
+                        children: [],
+                        blocks: nil,
+                        link: targetNode.inode
+                    ))
+                parentTreeNode.addChild(linkTreeNodePtr)
+                parentTreeNodePtr.pointee = parentTreeNode
+            } catch {
+                // No entry was added for the new link, so take back the count.
+                var restored = targetInodePtr.pointee
+                if restored.linksCount > 0 {
+                    restored.linksCount -= 1
+                }
+                targetInodePtr.pointee = restored
+                throw error
             }
-            // create all predecessors recursively
-            try self.create(path: parentPath, mode: Inode.Mode(.S_IFDIR, 0o755), recursion: true)
-            guard let parentTreeNodePtr = self.tree.lookup(path: parentPath) else {
-                throw Error.notFound(parentPath)
+        }
+
+        // Returns the directory at `path`, creating it and any missing ancestors like `mkdir -p`.
+        //
+        // Walks down from the root holding the current node, so the work is linear in the depth of `path` and
+        // nothing recurses. A layer can contain an entry with any number of path components and no entries for
+        // the directories above it.
+        @discardableResult
+        private func createDirectories(at path: FilePath) throws -> Ptr<FileTree.FileTreeNode> {
+            var names = path.items
+            if names.first == "/" {
+                names.removeFirst()
             }
-            let parentTreeNode = parentTreeNodePtr.pointee
-            let parentInodePtr = self.inodes[Int(parentTreeNode.inode) - 1]
-            let parentInode = parentInodePtr.pointee
-            guard parentInode.linksCount < EXT4.MaxLinks else {
-                throw Error.maximumLinksExceeded(parentPath)
+            var nodePtr = self.tree.root
+            var depth = 0
+            while depth < names.count, let childPtr = nodePtr.pointee.childrenByName[names[depth]] {
+                nodePtr = childPtr
+                depth += 1
             }
-            let linkTreeNodePtr = Ptr(
-                FileTree.FileTreeNode(
-                    inode: targetNode.inode,
-                    name: link.base,
-                    parent: parentTreeNodePtr,
-                    children: [],
-                    blocks: nil,
-                    link: targetNode.inode
-                ))
-            parentTreeNode.addChild(linkTreeNodePtr)
-            parentTreeNodePtr.pointee = parentTreeNode
+            // Only the nearest existing ancestor has to be a directory or a symlink.
+            let inode = self.inodes[Int(nodePtr.pointee.inode) - 1].pointee
+            guard inode.mode.isDir() || inode.mode.isLink() else {
+                throw Error.notDirectory(Self.errorPath(names[..<depth], absolute: path.isAbsolute))
+            }
+            for index in depth..<names.count {
+                try self.addEntry(
+                    under: nodePtr, name: names[index], mode: Inode.Mode(.S_IFDIR, 0o755),
+                    parentPathForError: { Self.errorPath(names[..<index], absolute: path.isAbsolute) })
+                guard let childPtr = nodePtr.pointee.childrenByName[names[index]] else {
+                    throw Error.notFound(Self.errorPath(names[...index], absolute: path.isAbsolute))
+                }
+                nodePtr = childPtr
+            }
+            return nodePtr
+        }
+
+        // Builds a path for an error message. Only call it when throwing: building one per level would make
+        // `createDirectories` quadratic again.
+        private static func errorPath(_ names: ArraySlice<String>, absolute: Bool) -> FilePath {
+            FilePath((absolute ? "/" : "") + names.joined(separator: "/"))
         }
 
         // Deletes the file or directory at the specified path from the filesystem.
@@ -291,38 +343,53 @@ extension EXT4 {
             pathInodePtr.pointee = pathInode
         }
 
-        //  Creates a file, directory, or symlink at the specified path, recursively creating parent directories if they don't already exist.
-        //
-        //  - Parameters:
-        //    - path: The FilePath representing the path where the file, directory, or symlink should be created.
-        //    - link: An optional FilePath representing the target path for a symlink. If `nil`, a regular file or directory will be created. Preceding '/' should be omitted
-        //    - mode: The permissions to set for the created file, directory, or symlink.
-        //    - buf: A `ReadableStream` object providing the contents for the created file. Ignored when creating directories or symlinks.
-        //
-        //  - Note:
-        //    - This function recursively creates parent directories if they don't already exist. The `uid` and `gid` of the created parent directories are set to the values of their parent's `uid` and `gid`.
-        //    - It is expected that the user sets the permissions explicitly later
-        //    - This function only supports creating files, directories, and symlinks. Attempting to create other types of file system objects will result in an error.
-        //    - In case of symlinks, the preceding '/' should be omitted
-        //
-        //  - Example usage:
-        //    ```swift
-        //     let formatter = EXT4.Formatter(devicePath: "ext4.img")
-        //     // create a directory
-        //     try formatter.create(path: FilePath("/dir"),
-        //         mode: EXT4.Inode.Mode(.S_IFDIR, 0o700))
-        //
-        //     // create a file
-        //     let inputStream = InputStream(data: "data".data(using: .utf8)!)
-        //     inputStream.open()
-        //     try formatter.create(path: FilePath("/dir/file"),
-        //         mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: inputStream)
-        //     inputStream.close()
-        //
-        //     // create a symlink
-        //     try formatter.create(path: FilePath("/symlink"), link: "/dir/file",
-        //         mode: EXT4.Inode.Mode(.S_IFLNK, 0o700))
-        //    ```
+        /// Creates a file, directory, or symlink at the specified path, creating any missing parent directories.
+        ///
+        /// - Parameters:
+        ///   - path: The path where the file, directory, or symlink is created.
+        ///   - link: The target of a symlink, stored as given. It can be relative or absolute, and isn't resolved or
+        ///     checked. Pass an `S_IFLNK` mode with it. Pass `nil` to create a regular file or a directory.
+        ///   - mode: The file type and permissions, for example `EXT4.Inode.Mode(.S_IFREG, 0o644)`. Symlinks always get
+        ///     permissions `0o777`.
+        ///   - ts: The access, modification and creation times. Any time that isn't set defaults to the current time.
+        ///   - buf: A `ReadableStream` providing the contents of a regular file. Ignored for directories and symlinks.
+        ///     Pass `nil` for an empty file.
+        ///   - uid: The owning user ID. If `nil`, a new entry gets the owner of its parent directory, and an existing
+        ///     directory keeps its owner.
+        ///   - gid: The owning group ID. If `nil`, a new entry gets the group of its parent directory, and an existing
+        ///     directory keeps its group.
+        ///   - xattrs: The extended attributes of a new entry, keyed by their full name, for example `user.comment`.
+        ///   - recursion: Only used when `mode` is a directory and a directory or symlink already exists at `path`. Pass
+        ///     `true` to leave it as it is, like `mkdir -p`. The default, `false`, sets its mode to `mode`, and its owner
+        ///     and group to `uid` and `gid` if they're set. Nothing in the formatter passes `true`, and it isn't related
+        ///     to creating parent directories.
+        ///   - fileBuffer: A scratch buffer used to read `buf`. If `nil`, a buffer of one block is allocated for each
+        ///     call. Pass one to reuse the same buffer across many files.
+        ///
+        /// - Throws: An error if the entry can't be created, for example if an existing parent isn't a directory
+        ///   (`notDirectory`), a directory would replace a file (`notDirectory`), a file would replace a directory
+        ///   (`notFile`), the type isn't a file, directory or symlink (`unsupportedFiletype`), or a file or a parent's
+        ///   link count is too large (`fileTooBig`, `maximumLinksExceeded`).
+        ///
+        /// - Note: Missing parent directories are created from the top down in a loop, so a path with many missing
+        ///   components doesn't use more stack. They get mode `0o755`, the current time, and the `uid` and `gid` of
+        ///   their own parent.
+        ///
+        /// - Example usage:
+        ///   ```swift
+        ///   let formatter = try EXT4.Formatter(FilePath("ext4.img"))
+        ///   // create a directory
+        ///   try formatter.create(path: FilePath("/dir"), mode: EXT4.Inode.Mode(.S_IFDIR, 0o700))
+        ///
+        ///   // create a file
+        ///   let inputStream = InputStream(data: Data("data".utf8))
+        ///   inputStream.open()
+        ///   try formatter.create(path: FilePath("/dir/file"), mode: EXT4.Inode.Mode(.S_IFREG, 0o755), buf: inputStream)
+        ///   inputStream.close()
+        ///
+        ///   // create a symlink
+        ///   try formatter.create(path: FilePath("/symlink"), link: "/dir/file", mode: EXT4.Inode.Mode(.S_IFLNK, 0o777))
+        ///   ```
         public func create(
             path: FilePath,
             link: FilePath? = nil,  // to create symbolic links
@@ -387,38 +454,73 @@ extension EXT4 {
                     try self.unlink(path: path)
                 }
             }
-            // create all predecessors recursively
             let parentPath: FilePath = path.dir
-            try self.create(path: parentPath, mode: Inode.Mode(.S_IFDIR, 0o755), recursion: true)
-            guard let parentTreeNodePtr = self.tree.lookup(path: parentPath) else {
-                throw Error.notFound(parentPath)
-            }
+            let parentTreeNodePtr = try self.createDirectories(at: parentPath)
+            try self.addEntry(
+                under: parentTreeNodePtr, name: path.base, link: link, mode: mode, ts: ts,
+                buf: buf, uid: uid, gid: gid, xattrs: xattrs, fileBuffer: fileBuffer,
+                parentPathForError: { parentPath })
+        }
+
+        // Allocates an inode for a new entry named `name` and attaches it under `parentTreeNodePtr`, which must be
+        // a directory (or a symlink) that has no entry with that name.
+        private func addEntry(
+            under parentTreeNodePtr: Ptr<FileTree.FileTreeNode>,
+            name: String,
+            link: FilePath? = nil,
+            mode: UInt16,
+            ts: FileTimestamps = FileTimestamps(),
+            buf: (any ReadableStream)? = nil,
+            uid: UInt32? = nil,
+            gid: UInt32? = nil,
+            xattrs: [String: Data]? = nil,
+            fileBuffer: UnsafeMutableBufferPointer<UInt8>? = nil,
+            parentPathForError: () -> FilePath
+        ) throws {
             let parentTreeNode = parentTreeNodePtr.pointee
             let parentInodePtr = self.inodes[Int(parentTreeNode.inode) - 1]
             var parentInode = parentInodePtr.pointee
             guard parentInode.linksCount < EXT4.MaxLinks else {
-                throw Error.maximumLinksExceeded(parentPath)
+                throw Error.maximumLinksExceeded(parentPathForError())
             }
 
-            let childInodePtr = Ptr(Inode())
             var childInode = Inode()
             var startBlock: UInt32 = 0
             var endBlock: UInt32 = 0
-            defer {  // update metadata
-                childInodePtr.pointee = childInode
-                parentInodePtr.pointee = parentInode
-                self.inodes.append(childInodePtr)
-                let childTreeNodePtr = Ptr(
-                    FileTree.FileTreeNode(
-                        inode: InodeNumber(self.inodes.count),
-                        name: path.base,
-                        parent: parentTreeNodePtr,
-                        children: [],
-                        blocks: (startBlock, endBlock)
-                    ))
-                parentTreeNode.addChild(childTreeNodePtr)
-                parentTreeNodePtr.pointee = parentTreeNode
-            }
+            // Fill in the entry first and attach it only if that succeeds, so a failed `create` leaves nothing in the image.
+            // Data that was already written to the file stays there, unreferenced.
+            try self.populate(
+                child: &childInode, parent: &parentInode, startBlock: &startBlock, endBlock: &endBlock,
+                link: link, mode: mode, ts: ts, buf: buf, uid: uid, gid: gid, xattrs: xattrs, fileBuffer: fileBuffer)
+            parentInodePtr.pointee = parentInode
+            self.inodes.append(Ptr(childInode))
+            let childTreeNodePtr = Ptr(
+                FileTree.FileTreeNode(
+                    inode: InodeNumber(self.inodes.count),
+                    name: name,
+                    parent: parentTreeNodePtr,
+                    children: [],
+                    blocks: (startBlock, endBlock)
+                ))
+            parentTreeNode.addChild(childTreeNodePtr)
+            parentTreeNodePtr.pointee = parentTreeNode
+        }
+
+        // Fills in `childInode` and writes the entry's data to the file. Also updates `parentInode` when the entry is a directory.
+        private func populate(
+            child childInode: inout Inode,
+            parent parentInode: inout Inode,
+            startBlock: inout UInt32,
+            endBlock: inout UInt32,
+            link: FilePath?,
+            mode: UInt16,
+            ts: FileTimestamps,
+            buf: (any ReadableStream)?,
+            uid: UInt32?,
+            gid: UInt32?,
+            xattrs: [String: Data]?,
+            fileBuffer: UnsafeMutableBufferPointer<UInt8>?
+        ) throws {
             childInode.mode = mode
             // uid,gid
             if let uid {
@@ -440,7 +542,7 @@ extension EXT4 {
                     inode: UInt32(self.inodes.count), inodeXattrCapacity: EXT4.InodeExtraSize, blockCapacity: blockSize)
                 try state.add(ExtendedAttribute(name: "system.data", value: []))
                 for (s, d) in xattrs {
-                    let attribute = ExtendedAttribute(name: s, value: [UInt8](d))
+                    let attribute = try ExtendedAttribute(name: s, value: [UInt8](d))
                     try state.add(attribute)
                 }
                 if !state.inlineAttributes.isEmpty {

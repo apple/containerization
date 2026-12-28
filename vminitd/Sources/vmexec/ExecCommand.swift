@@ -15,8 +15,8 @@
 //===----------------------------------------------------------------------===//
 
 import ArgumentParser
-import ContainerizationOCI
 import ContainerizationOS
+import CoreOCI
 import FoundationEssentials
 import LCShim
 import Logging
@@ -45,7 +45,7 @@ struct ExecCommand: ParsableCommand {
             let src = URL(fileURLWithPath: processPath)
             let processBytes = try Data(contentsOf: src)
             let process = try JSONDecoder().decode(
-                ContainerizationOCI.Process.self,
+                CoreOCI.Process.self,
                 from: processBytes
             )
             try execInNamespaces(process: process)
@@ -61,7 +61,7 @@ struct ExecCommand: ParsableCommand {
         }
     }
 
-    private func execInNamespaces(process: ContainerizationOCI.Process) throws {
+    private func execInNamespaces(process: CoreOCI.Process) throws {
         let syncPipe = FileDescriptor(rawValue: 3)
         let ackPipe = FileDescriptor(rawValue: 4)
 
@@ -105,7 +105,7 @@ struct ExecCommand: ParsableCommand {
         if processID == 0 {  // child
             // Wait for the grandparent to tell us that they acked our pid.
             var pidAckBuffer = [UInt8](repeating: 0, count: App.ackPid.count)
-            let pidAckBytesRead = unsafe try pidAckBuffer.withUnsafeMutableBytes { buffer in
+            let pidAckBytesRead = try pidAckBuffer.withUnsafeMutableBytes { buffer in
                 unsafe try ackPipe.read(into: buffer)
             }
             guard pidAckBytesRead > 0 else {
@@ -126,13 +126,13 @@ struct ExecCommand: ParsableCommand {
                 try pty.configureStdIO()
                 var masterFD = pty.master
 
-                unsafe try withUnsafeBytes(of: &masterFD) { bytes in
+                try withUnsafeBytes(of: &masterFD) { bytes in
                     _ = unsafe try syncPipe.write(bytes)
                 }
 
                 // Wait for the grandparent to tell us that they acked our console.
                 var consoleAckBuffer = [UInt8](repeating: 0, count: App.ackConsole.count)
-                let consoleAckBytesRead = unsafe try consoleAckBuffer.withUnsafeMutableBytes { buffer in
+                let consoleAckBytesRead = try consoleAckBuffer.withUnsafeMutableBytes { buffer in
                     unsafe try ackPipe.read(into: buffer)
                 }
                 guard consoleAckBytesRead > 0 else {
@@ -158,7 +158,7 @@ struct ExecCommand: ParsableCommand {
             try App.setRLimits(rlimits: process.rlimits)
 
             // Prepare capabilities (before user change)
-            let preparedCaps = try App.prepareCapabilities(capabilities: process.capabilities ?? ContainerizationOCI.LinuxCapabilities())
+            let preparedCaps = try App.prepareCapabilities(capabilities: process.capabilities ?? CoreOCI.LinuxCapabilities())
 
             // Change stdio to be owned by the requested user.
             try App.fixStdioPerms(user: process.user)
@@ -176,7 +176,7 @@ struct ExecCommand: ParsableCommand {
         } else {  // parent process
             // Send our child's pid to our parent before we exit.
             var childPid = processID
-            unsafe try withUnsafeBytes(of: &childPid) { bytes in
+            try withUnsafeBytes(of: &childPid) { bytes in
                 _ = unsafe try syncPipe.write(bytes)
             }
         }

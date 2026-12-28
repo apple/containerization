@@ -18,7 +18,7 @@
 
 import Testing
 
-@testable import ContainerizationNetlink
+@testable import CoreNetlink
 
 struct TypesTest {
     @Test func testNetlinkMessageHeader() throws {

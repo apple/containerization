@@ -26,6 +26,7 @@ import GRPCCore
 import Logging
 import NIOCore
 import NIOPosix
+import SystemPackage
 
 #if os(Linux)
 #if canImport(Musl)
@@ -115,7 +116,7 @@ public struct AgentCommand: AsyncParsableCommand {
         try Binfmt.mount()
 
         let cgManager = Cgroup2Manager(
-            group: URL(filePath: "/vminitd"),
+            group: FilePath("/vminitd"),
             logger: log
         )
         try cgManager.create()

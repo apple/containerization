@@ -14,11 +14,10 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import ContainerizationExtras
-import ContainerizationOS
+import CoreNetwork
 import Testing
 
-@testable import ContainerizationNetlink
+@testable import CoreNetlink
 
 struct NetlinkSessionTest {
     @Test(arguments: ["2400000002000000", "1400000003000000"])

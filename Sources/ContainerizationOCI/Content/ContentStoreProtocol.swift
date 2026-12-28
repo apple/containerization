@@ -28,6 +28,12 @@ public protocol ContentStore: Sendable {
     /// Returns `nil` if the requested digest is not found.
     func get<T: Decodable>(digest: String) async throws -> T?
 
+    /// Copies the content with `digest` to `destination`. Returns `false` if the store does not have it.
+    ///
+    /// The lookup and the copy are one step, so a deletion from the store cannot remove the content
+    /// while it is copied.
+    func copy(digest: String, to destination: URL) async throws -> Bool
+
     /// Remove a list of digests in the content store.
     @discardableResult
     func delete(digests: [String]) async throws -> ([String], UInt64)
@@ -64,4 +70,14 @@ public protocol ContentStore: Sendable {
     /// Total bytes allocated on disk for the content store, covering
     /// committed blobs and any active ingest sessions.
     func totalAllocatedSize() async throws -> UInt64
+}
+
+extension ContentStore {
+    public func copy(digest: String, to destination: URL) async throws -> Bool {
+        guard let content: Content = try await self.get(digest: digest) else {
+            return false
+        }
+        try FileManager.default.copyItem(at: content.path, to: destination)
+        return true
+    }
 }

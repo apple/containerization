@@ -17,6 +17,7 @@
 #if os(Linux)
 
 import ContainerizationOS
+import CoreProcess
 import Foundation
 
 /// Exit status information for a container process
@@ -30,19 +31,11 @@ struct ContainerExitStatus: Sendable {
 /// This protocol abstracts the underlying container runtime implementation,
 /// allowing for different backends like vmexec or runc.
 ///
-/// Class-bound so owners can track a process by identity: `pid` is `nil` before
-/// start and, for the runc implementations, `nil` again after exit.
-protocol ContainerProcess: AnyObject, Sendable {
+/// `SupervisedProcess` supplies `pid`, `start()` and `setExit(_:)`, and the
+/// class-bound identity owners track it by.
+protocol ContainerProcess: SupervisedProcess {
     /// Unique identifier for the container process
     var id: String { get }
-
-    /// Process ID of the running container (nil if not started)
-    var pid: Int32? { get }
-
-    /// Start the container process
-    /// - Returns: The process ID of the started container
-    /// - Throws: If the process fails to start
-    func start() async throws -> Int32
 
     /// Wait for the container process to exit
     /// - Returns: Exit status information when the process exits
@@ -65,9 +58,6 @@ protocol ContainerProcess: AnyObject, Sendable {
     /// Delete the container process and clean up resources
     /// - Throws: If cleanup fails
     func delete() async throws
-
-    /// Set the exit status of the process.
-    func setExit(_ status: Int32)
 }
 
 #endif

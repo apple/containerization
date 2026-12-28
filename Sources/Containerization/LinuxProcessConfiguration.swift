@@ -360,7 +360,7 @@ public struct LinuxCapabilities: Sendable {
 
 public struct LinuxProcessConfiguration: Sendable {
     /// The default PATH value for a process.
-    public static let defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    public static let defaultPath = ContainerizationOCI.Process.defaultPath
 
     /// The arguments for the container process.
     public var arguments: [String] = []

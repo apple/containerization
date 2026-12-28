@@ -79,9 +79,14 @@ public struct Vminitd: Sendable {
     }
 
     /// Close the connection to the guest agent.
+    ///
+    /// This cancels the connection task rather than shutting down gracefully, so any RPCs still
+    /// in flight on this agent are cancelled too.
     public func close() async throws {
-        self.grpcClient.beginGracefulShutdown()
-        try await self.connectionTask.value
+        // Cancel the connection task. beginGracefulShutdown() before the transport consumes the
+        // channel skips connect() and the writer is never finished.
+        self.connectionTask.cancel()
+        _ = await self.connectionTask.result
     }
 }
 
@@ -245,6 +250,7 @@ extension Vminitd: VirtualMachineAgent {
     }
 
     /// Perform a filesystem operation on a path inside the sandbox's environment.
+    /// With `containerID`, `path` is resolved in that container's mount namespace; without it, in the guest agent's.
     public func filesystemOperation(operation: FilesystemOperation, path: String, containerID: String? = nil) async throws {
         _ = try await client.filesystemOperation(
             .with {

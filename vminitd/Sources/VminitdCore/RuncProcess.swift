@@ -41,7 +41,7 @@ final class RuncProcess: ContainerProcess, Sendable {
         case initial
         case creating
         /// `runc create` returned and the container init exists, but `runc
-        /// start` has not run yet. The pid must be visible to ProcessSupervisor
+        /// start` has not run yet. The pid must be visible to ProcessReaper
         /// from here on, or an exit reaped while `pid` is nil is dropped.
         case created(pid: Int32)
         case running(pid: Int32)

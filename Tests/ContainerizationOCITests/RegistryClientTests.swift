@@ -26,6 +26,10 @@ import Testing
 
 @testable import ContainerizationOCI
 
+/// OCIClientTests talks to live registries and runs only when ENABLE_REGISTRY_TESTS is set.
+private let registryTestsEnabled = ProcessInfo.processInfo.environment["ENABLE_REGISTRY_TESTS"] != nil
+
+@Suite(.enabled(if: registryTestsEnabled))
 struct OCIClientTests: ~Copyable {
     private var contentPath: URL
     private let fileManager = FileManager.default
@@ -87,9 +91,9 @@ struct OCIClientTests: ~Copyable {
     @Test func pingWithInvalidCredentials() async throws {
         let authentication = BasicAuthentication(username: "foo", password: "bar")
         let client = RegistryClient(host: "ghcr.io", authentication: authentication)
-        let error = await #expect(throws: RegistryClient.Error.self) { try await client.ping() }
+        let error = try await #require(throws: RegistryClient.Error.self) { try await client.ping() }
         guard case .invalidStatus(_, let status, let reason) = error else {
-            throw error!
+            throw error
         }
         #expect(status == .unauthorized)
         #expect(reason == "access denied or wrong credentials")

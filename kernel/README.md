@@ -3,7 +3,7 @@
 This directory includes an optimized kernel configuration to produce a fast and lightweight kernel for container use.
 
 - `config-arm64` and `config-x86_64` include the per-arch kernel `CONFIG_` options.
-- `Makefile` includes the kernel version and source package URL.
+- `Makefile` includes the kernel version, the source package URL and its SHA256. The build checks the download against the SHA256. To change the version, take the new hash from the PGP-signed `sha256sums.asc` in the same kernel.org directory, after you verify the signature.
 - `build.sh` scripts the kernel build process.
 - `image/` includes the configuration for an image with build tooling.
 

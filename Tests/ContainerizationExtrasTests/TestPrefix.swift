@@ -16,7 +16,7 @@
 
 import Testing
 
-@testable import ContainerizationExtras
+@testable import CoreNetwork
 
 struct TestPrefix {
 

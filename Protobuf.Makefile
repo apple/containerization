@@ -38,13 +38,13 @@ protoc-gen-swift:
 .PHONY: protos
 protos: $(PROTOC) protoc-gen-swift
 	@echo Generating protocol buffers source code...
-	@$(PROTOC) Sources/Containerization/SandboxContext/SandboxContext.proto \
+	@$(PROTOC) ContainerizationCore/Sources/CoreSandboxContext/SandboxContext.proto \
 		--plugin=protoc-gen-grpc-swift=$(BUILD_BIN_DIR)/protoc-gen-grpc-swift-2 \
 		--plugin=protoc-gen-swift=$(BUILD_BIN_DIR)/protoc-gen-swift \
-		--proto_path=Sources/Containerization/SandboxContext \
-		--grpc-swift_out="Sources/Containerization/SandboxContext" \
+		--proto_path=ContainerizationCore/Sources/CoreSandboxContext \
+		--grpc-swift_out="ContainerizationCore/Sources/CoreSandboxContext" \
 		--grpc-swift_opt=Visibility=Public \
-		--swift_out="Sources/Containerization/SandboxContext" \
+		--swift_out="ContainerizationCore/Sources/CoreSandboxContext" \
 		--swift_opt=Visibility=Public \
 		-I.
 	@"$(MAKE)" update-licenses

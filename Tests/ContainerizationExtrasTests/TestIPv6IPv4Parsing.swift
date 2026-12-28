@@ -17,7 +17,7 @@
 import Foundation
 import Testing
 
-@testable import ContainerizationExtras
+@testable import CoreNetwork
 
 @Suite("IPv6 Mixed IPv4 Notation Tests")
 struct IPv6IPv4ParsingTests {

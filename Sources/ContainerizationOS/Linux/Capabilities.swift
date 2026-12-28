@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import CShim
+import CoreShim
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -331,7 +331,7 @@ import Musl
 import Glibc
 #endif
 
-import CShim
+import CoreShim
 
 /// Capability type flags
 public struct CapType: OptionSet, Sendable {

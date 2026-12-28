@@ -16,7 +16,7 @@
 
 import Testing
 
-@testable import ContainerizationNetlink
+@testable import CoreNetlink
 
 #if canImport(Musl)
 import Musl

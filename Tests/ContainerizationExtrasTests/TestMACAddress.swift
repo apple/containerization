@@ -17,7 +17,7 @@
 import Foundation
 import Testing
 
-@testable import ContainerizationExtras
+@testable import CoreNetwork
 
 @Suite("MACAddress Tests")
 struct MACAddressTests {

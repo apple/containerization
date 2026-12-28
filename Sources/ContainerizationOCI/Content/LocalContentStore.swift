@@ -119,6 +119,20 @@ public actor LocalContentStore: ContentStore {
         return try await self.deleteFiles(at: paths)
     }
 
+    /// Copies the content with `digest` to `destination`. Returns `false` if the store does not have it.
+    ///
+    /// Runs under the lock that deletions take, so a deletion cannot remove the content while it is copied.
+    public func copy(digest: String, to destination: URL) async throws -> Bool {
+        let path = try ParsedDigest(parsingPathComponent: digest).path(in: self._blobPath)
+        return try await self._lock.withLock { _ in
+            guard let content = try? LocalContent(path: path) else {
+                return false
+            }
+            try FileManager.default.copyItem(at: content.path, to: destination)
+            return true
+        }
+    }
+
     private func deleteFiles(at paths: [URL]) async throws -> ([String], UInt64) {
         let store = AsyncStore<([String], UInt64)>()
         try await self._lock.withLock { context in

@@ -332,6 +332,32 @@ extension IntegrationSuite {
         try await pod.stop()
     }
 
+    func testPodStopIdempotency() async throws {
+        let id = "test-pod-stop-idempotency"
+
+        let bs = try await bootstrap(id)
+        let pod = try LinuxPod(id, vmm: bs.vmm, vm: .default) { config in
+            config.bootLog = bs.bootLog
+        }
+
+        try await pod.addContainer("container1", rootfs: bs.rootfs) { config in
+            config.process.arguments = ["/bin/true"]
+        }
+
+        try await pod.create()
+        try await pod.startContainer("container1")
+
+        let status = try await pod.waitContainer("container1")
+        guard status.exitCode == 0 else {
+            throw IntegrationError.assert(msg: "process status \(status) != 0")
+        }
+
+        // Stopping an already stopped pod should not fail.
+        try await pod.stop()
+        try await pod.stop()
+        try await pod.stop()
+    }
+
     func testPodListContainers() async throws {
         let id = "test-pod-list-containers"
 

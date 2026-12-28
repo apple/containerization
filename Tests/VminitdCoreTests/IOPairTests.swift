@@ -16,6 +16,7 @@
 
 #if os(Linux)
 
+import CoreProcess
 import Foundation
 import Testing
 
@@ -42,7 +43,7 @@ struct IOPairTests {
     }
 
     private func write(_ bytes: [UInt8], to fd: Int32) throws {
-        unsafe try #require(bytes.withUnsafeBytes { unsafe Foundation.write(fd, $0.baseAddress, $0.count) } == bytes.count)
+        try #require(bytes.withUnsafeBytes { unsafe Foundation.write(fd, $0.baseAddress, $0.count) } == bytes.count)
     }
 
     private func fill(_ fd: Int32) throws -> Int {
@@ -53,7 +54,7 @@ struct IOPairTests {
         let bytes = [UInt8](repeating: 0xAA, count: 4096)
         var total = 0
         while true {
-            let count = unsafe bytes.withUnsafeBytes { unsafe Foundation.write(fd, $0.baseAddress, $0.count) }
+            let count = bytes.withUnsafeBytes { unsafe Foundation.write(fd, $0.baseAddress, $0.count) }
             if count == -1 {
                 try #require(errno == EAGAIN)
                 return total
@@ -95,13 +96,13 @@ struct IOPairTests {
         let barrierFD = barrier.fileHandleForReading.fileDescriptor
         let barrierWriter = barrier.fileHandleForWriting.fileDescriptor
         defer {
-            try? ProcessSupervisor.default.unregisterFd(fd)
-            try? ProcessSupervisor.default.unregisterFd(barrierFD)
+            try? FdPoller.default.unregisterFd(fd)
+            try? FdPoller.default.unregisterFd(barrierFD)
             try? barrier.fileHandleForReading.close()
             try? barrier.fileHandleForWriting.close()
         }
-        try ProcessSupervisor.default.registerFd(barrierFD, mask: .input) { _ in completed.signal() }
-        try ProcessSupervisor.default.registerFd(fd, mask: .input) { mask in
+        try FdPoller.default.registerFd(barrierFD, mask: .input) { _ in completed.signal() }
+        try FdPoller.default.registerFd(fd, mask: .input) { mask in
             if mask.isHangup {
                 var byte: UInt8 = 1
                 unsafe #expect(Foundation.write(barrierWriter, &byte, 1) == 1)
@@ -123,7 +124,7 @@ struct IOPairTests {
         defer {
             drain(destinationFD)
             pair.close()
-            try? ProcessSupervisor.default.unregisterFd(probeFD)
+            try? FdPoller.default.unregisterFd(probeFD)
             for pipe in [source, destination, probe] {
                 try? pipe.fileHandleForReading.close()
                 try? pipe.fileHandleForWriting.close()
@@ -145,7 +146,7 @@ struct IOPairTests {
         }
 
         let probeCalled = DispatchSemaphore(value: 0)
-        try ProcessSupervisor.default.registerFd(probeFD, mask: .input) { _ in probeCalled.signal() }
+        try FdPoller.default.registerFd(probeFD, mask: .input) { _ in probeCalled.signal() }
         try write([1], to: probe.fileHandleForWriting.fileDescriptor)
         #expect(probeCalled.wait(timeout: .now() + 1) == .success)
 

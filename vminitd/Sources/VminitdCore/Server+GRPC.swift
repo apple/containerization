@@ -545,7 +545,7 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
                     }
                     var written = 0
                     while written < n {
-                        let w = unsafe buf.withUnsafeBytes { ptr in
+                        let w = buf.withUnsafeBytes { ptr in
                             unsafe write(fd, ptr.baseAddress! + written, n - written)
                         }
                         guard w > 0 else {
@@ -658,7 +658,7 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
                     }
                     var written = 0
                     while written < n {
-                        let w = unsafe buf.withUnsafeBytes { ptr in
+                        let w = buf.withUnsafeBytes { ptr in
                             unsafe write(sock.fileDescriptor, ptr.baseAddress! + written, n - written)
                         }
                         guard w > 0 else {
@@ -763,18 +763,26 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
         async throws -> Com_Apple_Containerization_Sandbox_V3_FilesystemOperationResponse
     {
         let path = FilePath(request.path)
-        if !request.hasContainerID {
-            throw ContainerizationError(
-                .invalidArgument,
-                message: "containerID is required"
-            )
-        }
-
         guard let operation = request.operation else {
             throw ContainerizationError(
                 .invalidArgument,
                 message: "operation is required"
             )
+        }
+
+        // Without a container, the path is resolved in vminitd's own mount namespace.
+        guard request.hasContainerID else {
+            log.debug(
+                "filesystemOperation",
+                metadata: [
+                    "operation": "\(operation)",
+                    "path": "\(path)",
+                ])
+            if !path.isAbsolute {
+                throw RPCError(code: .invalidArgument, message: "path must be absolute")
+            }
+            try doFilesystemOperation(path: path, operation: operation)
+            return .init()
         }
 
         let container = try await state.get(container: request.containerID)

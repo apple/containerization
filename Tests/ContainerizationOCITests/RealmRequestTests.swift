@@ -158,7 +158,7 @@ private final class RecordingTLSServer: @unchecked Sendable {
     }
 
     private static func makeEphemeralIdentity() throws -> (certificate: NIOSSLCertificate, privateKey: NIOSSLPrivateKey) {
-        let certificateKey = Certificate.PrivateKey(P256.Signing.PrivateKey())
+        let certificateKey = Certificate.PrivateKey(P384.Signing.PrivateKey())
         let subject = try DistinguishedName { CommonName("localhost") }
         let now = Date()
 

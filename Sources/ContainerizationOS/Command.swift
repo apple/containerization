@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import CShim
+import CoreShim
 import Foundation
 import Synchronization
 
@@ -289,43 +289,9 @@ extension Command {
 }
 
 extension Command {
-    private static let signalOffset: Int32 = 128
-
-    private static let shift: Int32 = 8
-    private static let mask: Int32 = 0x7F
-    private static let stopped: Int32 = 0x7F
-    private static let exited: Int32 = 0x00
-
-    static func signaled(_ ws: Int32) -> Bool {
-        ws & mask != stopped && ws & mask != exited
-    }
-
-    static func exited(_ ws: Int32) -> Bool {
-        ws & mask == exited
-    }
-
-    static func exitStatus(_ ws: Int32) -> Int32 {
-        let r: Int32
-        #if os(Linux)
-        r = ws >> shift & 0xFF
-        #else
-        r = ws >> shift
-        #endif
-        return r
-    }
-
     public static func toExitStatus(_ ws: Int32) -> Int32 {
-        if signaled(ws) {
-            // We use the offset as that is how existing container
-            // runtimes minic bash for the status when signaled.
-            return Int32(Self.signalOffset + ws & mask)
-        }
-        if exited(ws) {
-            return exitStatus(ws)
-        }
-        return ws
+        exitCode(waitStatus: ws)
     }
-
 }
 
 private func WIFEXITED(_ status: Int32) -> Bool {

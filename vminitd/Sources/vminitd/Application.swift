@@ -22,6 +22,12 @@ import Logging
 import VminitdCore
 
 @main
+struct Main {
+    static func main() async throws {
+        try await Application.launch()
+    }
+}
+
 struct Application: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "vminitd",
@@ -35,7 +41,8 @@ struct Application: AsyncParsableCommand {
         defaultSubcommand: AgentCommand.self
     )
 
-    static func main() async throws {
+    @MainActor
+    static func launch() async throws {
         setVersionMetadata(Self.versionMetadata())
 
         // Busybox-style: if invoked as .cz-init, run init mode directly.

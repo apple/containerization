@@ -19,6 +19,7 @@ import SystemPackage
 import Testing
 
 @testable import ContainerizationOS
+@testable import CoreSystem
 
 #if canImport(Darwin)
 import Darwin

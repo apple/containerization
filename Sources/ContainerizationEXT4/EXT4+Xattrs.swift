@@ -34,7 +34,39 @@ extension EXT4 {
             8: "system.richacl",
         ]
 
-        let name: String
+        /// The name of an extended attribute without its namespace prefix, as the bytes that are written to the filesystem.
+        ///
+        /// The name comes from an image layer, so it is validated once, when it is created, and the rest of the code can
+        /// rely on it being at most 255 ASCII bytes. It is empty when the prefix is the whole name, as it is for
+        /// `system.richacl`. It is kept as bytes so that nothing sizes, hashes or orders it by `String` characters, which
+        /// can be fewer than its bytes: a carriage return followed by a line feed is one `Character`.
+        struct Name: RawRepresentable, Hashable, Sendable {
+            let rawValue: [UInt8]
+
+            /// The length of the name in bytes.
+            var length: UInt8 {
+                UInt8(rawValue.count)
+            }
+
+            /// - Throws: `FileXattrsState.Error.invalidXAttr` if `bytes` is longer than 255 bytes, and
+            ///   `FileXattrsState.Error.convertAsciiString` if a byte isn't ASCII.
+            init(validating bytes: [UInt8]) throws {
+                let description = String(decoding: bytes, as: UTF8.self)
+                guard bytes.count <= Int(UInt8.max) else {
+                    throw FileXattrsState.Error.invalidXAttr(description)
+                }
+                guard bytes.allSatisfy({ $0 < 0x80 }) else {
+                    throw FileXattrsState.Error.convertAsciiString(description)
+                }
+                self.rawValue = bytes
+            }
+
+            init?(rawValue: [UInt8]) {
+                try? self.init(validating: rawValue)
+            }
+        }
+
+        let name: Name
         let index: UInt8
         let value: [UInt8]
 
@@ -43,7 +75,7 @@ extension EXT4 {
         }
 
         var sizeEntry: UInt32 {
-            UInt32((name.count + 3) & ~3 + 16)  // 16 bytes are needed to store other metadata for the xattr entry
+            UInt32((Int(name.length) + 3) & ~3 + 16)  // 16 bytes are needed to store other metadata for the xattr entry
         }
 
         var size: UInt32 {
@@ -51,13 +83,13 @@ extension EXT4 {
         }
 
         var fullName: String {
-            Self.decompressName(id: Int(index), suffix: name)
+            Self.decompressName(id: Int(index), suffix: String(decoding: name.rawValue, as: UTF8.self))
         }
 
         var hash: UInt32 {
             var hash: UInt32 = 0
-            for char in name {
-                hash = (hash << 5) ^ (hash >> 27) ^ UInt32(char.asciiValue!)
+            for byte in name.rawValue {
+                hash = (hash << 5) ^ (hash >> 27) ^ UInt32(byte)
             }
             var i = 0
             while i + 3 < value.count {
@@ -78,14 +110,20 @@ extension EXT4 {
             return hash
         }
 
-        init(name: String, value: [UInt8]) {
+        /// Creates an attribute to write.
+        ///
+        /// - Throws: An error if what remains of `name` after the namespace prefix is removed is empty or isn't a valid `Name`.
+        init(name: String, value: [UInt8]) throws {
             let compressed = Self.compressName(name)
-            self.name = compressed.str
+            guard !compressed.str.isEmpty else {
+                throw FileXattrsState.Error.invalidXAttr(name)
+            }
+            self.name = try Name(validating: Array(compressed.str.utf8))
             self.index = compressed.id
             self.value = value
         }
 
-        init(idx: UInt8, compressedName name: String, value: [UInt8]) {
+        init(idx: UInt8, name: Name, value: [UInt8]) {
             self.name = name
             self.index = idx
             self.value = value
@@ -93,8 +131,11 @@ extension EXT4 {
 
         // MARK: Class methods
         public static func compressName(_ name: String) -> (id: UInt8, str: String) {
-            for (id, prefix) in prefixMap.sorted(by: { $1.1.count < $0.1.count }) where name.hasPrefix(prefix) {
-                return (UInt8(id), String(name.dropFirst(prefix.count)))
+            // Match the prefix on bytes: `hasPrefix` and `dropFirst` compare and count characters, and a combining
+            // character after the prefix's last character would hide the prefix.
+            let bytes = name.utf8
+            for (id, prefix) in prefixMap.sorted(by: { $1.1.utf8.count < $0.1.utf8.count }) where bytes.starts(with: prefix.utf8) {
+                return (UInt8(id), String(decoding: bytes.dropFirst(prefix.utf8.count), as: UTF8.self))
             }
             return (0, name)
         }
@@ -180,10 +221,11 @@ extension EXT4 {
                 if $0.index != $1.index {
                     return $0.index < $1.index
                 }
-                if $0.name.count != $1.name.count {
-                    return $0.name.count < $1.name.count
+                // The format orders entries by the length of the name in bytes, then by the bytes.
+                if $0.name.length != $1.name.length {
+                    return $0.name.length < $1.name.length
                 }
-                return $0.name < $1.name
+                return $0.name.rawValue.lexicographicallyPrecedes($1.name.rawValue)
             })
             try Self.write(buffer: &buffer, attrs: attributes, start: UInt16(idx), delta: UInt16(idx), inline: false)
         }
@@ -208,13 +250,14 @@ extension EXT4 {
                 guard end - front >= 4 else {
                     throw Error.malformedXattrBuffer
                 }
-                guard attribute.name.count > 0 && attribute.name.count <= UInt8.max else {
-                    throw Error.invalidXAttr(attribute.name)
+                // An attribute that was read can have an empty name, which this writer has never supported.
+                guard attribute.name.length > 0 else {
+                    throw Error.invalidXAttr(attribute.fullName)
                 }
                 var out: [UInt8] = []
                 let v = attribute.sizeValue
                 offset -= UInt16(v)
-                out.append(UInt8(attribute.name.count))
+                out.append(attribute.name.length)
                 out.append(attribute.index)
                 withUnsafeLittleEndianBytes(
                     of: UInt16(offset),
@@ -236,19 +279,21 @@ extension EXT4 {
                 } else {
                     out.append(contentsOf: [0, 0, 0, 0])
                 }
-                guard let name = attribute.name.data(using: .ascii) else {
-                    throw Error.convertAsciiString(attribute.name)
-                }
-                out.append(contentsOf: [UInt8](name))
+                out.append(contentsOf: attribute.name.rawValue)
                 while out.count < Int(attribute.sizeEntry) {  // ensure that xattr entry size is a multiple of 4
                     out.append(0)
+                }
+                // The entry grows down from the front of the buffer and the value up from the end, so they must not meet.
+                let valueStart = end - Int(attribute.sizeValue)
+                guard front + out.count <= valueStart else {
+                    throw Error.malformedXattrBuffer
                 }
                 for (i, byte) in out.enumerated() {
                     buffer[front + i] = byte
                 }
                 front += out.count
 
-                end -= Int(attribute.sizeValue)
+                end = valueStart
                 for (i, byte) in attribute.value.enumerated() {
                     buffer[end + i] = byte
                 }
@@ -268,17 +313,22 @@ extension EXT4 {
                 guard endIndex <= buffer.count else {
                     continue
                 }
+                // An entry whose first four bytes are zero ends the list.
+                guard xattrEntry.nameLength != 0 || xattrEntry.nameIndex != 0 || xattrEntry.valueOffset != 0 else {
+                    break
+                }
                 let rawName = buffer[i..<endIndex]
-                guard let name = String(bytes: rawName, encoding: .ascii) else {
+                guard rawName.allSatisfy({ $0 < 0x80 }) else {
                     throw Error.nonAsciiXattrName
                 }
+                let name = try ExtendedAttribute.Name(validating: Array(rawName))
                 let valueStart = Int(xattrEntry.valueOffset) + offset
                 let valueEnd = Int(xattrEntry.valueOffset) + Int(xattrEntry.valueSize) + offset
                 guard valueEnd <= buffer.count else {
                     break
                 }
                 let value = [UInt8](buffer[valueStart..<valueEnd])
-                let xattr = ExtendedAttribute(idx: xattrEntry.nameIndex, compressedName: name, value: value)
+                let xattr = ExtendedAttribute(idx: xattrEntry.nameIndex, name: name, value: value)
                 attribs.append(xattr)
                 i = attributeStart + xattr.sizeEntry
                 // The next 4 bytes being null indicate that there are no more attributes to read

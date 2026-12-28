@@ -16,8 +16,8 @@
 
 import ArgumentParser
 import Cgroup
-import ContainerizationOCI
 import ContainerizationOS
+import CoreOCI
 import FoundationEssentials
 import LCShim
 import SystemPackage
@@ -39,9 +39,9 @@ struct RunCommand: ParsableCommand {
 
     mutating func run() throws {
         do {
-            let spec: ContainerizationOCI.Spec
+            let spec: CoreOCI.Spec
             do {
-                let bundle = try ContainerizationOCI.Bundle.load(path: URL(filePath: bundlePath))
+                let bundle = try CoreOCI.Bundle.load(path: URL(filePath: bundlePath))
                 spec = try bundle.loadConfig()
             } catch {
                 throw App.Failure(message: "failed to load OCI bundle at \(bundlePath): \(error)")
@@ -54,8 +54,8 @@ struct RunCommand: ParsableCommand {
     }
 
     private func childRootSetup(
-        rootfs: ContainerizationOCI.Root,
-        mounts: [ContainerizationOCI.Mount]
+        rootfs: CoreOCI.Root,
+        mounts: [CoreOCI.Mount]
     ) throws {
         // setup rootfs
         try prepareRoot(rootfs: rootfs.path)
@@ -157,7 +157,7 @@ struct RunCommand: ParsableCommand {
     }
 
     private func childSetup(
-        spec: ContainerizationOCI.Spec,
+        spec: CoreOCI.Spec,
         ackPipe: FileDescriptor,
         syncPipe: FileDescriptor
     ) throws {
@@ -170,7 +170,7 @@ struct RunCommand: ParsableCommand {
 
         // Wait for the grandparent to tell us that they acked our pid.
         var pidAckBuffer = [UInt8](repeating: 0, count: App.ackPid.count)
-        let pidAckBytesRead = unsafe try pidAckBuffer.withUnsafeMutableBytes { buffer in
+        let pidAckBytesRead = try pidAckBuffer.withUnsafeMutableBytes { buffer in
             unsafe try ackPipe.read(into: buffer)
         }
         guard pidAckBytesRead > 0 else {
@@ -197,13 +197,13 @@ struct RunCommand: ParsableCommand {
             try pty.configureStdIO()
             var masterFD = pty.master
 
-            unsafe try withUnsafeBytes(of: &masterFD) { bytes in
+            try withUnsafeBytes(of: &masterFD) { bytes in
                 _ = unsafe try syncPipe.write(bytes)
             }
 
             // Wait for the grandparent to tell us that they acked our console.
             var consoleAckBuffer = [UInt8](repeating: 0, count: App.ackConsole.count)
-            let consoleAckBytesRead = unsafe try consoleAckBuffer.withUnsafeMutableBytes { buffer in
+            let consoleAckBytesRead = try consoleAckBuffer.withUnsafeMutableBytes { buffer in
                 unsafe try ackPipe.read(into: buffer)
             }
             guard consoleAckBytesRead > 0 else {
@@ -224,7 +224,7 @@ struct RunCommand: ParsableCommand {
         }
 
         if !spec.hostname.isEmpty {
-            let errCode = unsafe spec.hostname.withCString { ptr in
+            let errCode = spec.hostname.withCString { ptr in
                 unsafe sethostname(ptr, spec.hostname.utf8.count)
             }
             guard errCode == 0 else {
@@ -266,7 +266,7 @@ struct RunCommand: ParsableCommand {
         try App.setRLimits(rlimits: process.rlimits)
 
         // Prepare capabilities (before user change)
-        let preparedCaps = try App.prepareCapabilities(capabilities: process.capabilities ?? ContainerizationOCI.LinuxCapabilities())
+        let preparedCaps = try App.prepareCapabilities(capabilities: process.capabilities ?? CoreOCI.LinuxCapabilities())
 
         // Change stdio to be owned by the requested user.
         try App.fixStdioPerms(user: process.user)
@@ -284,11 +284,11 @@ struct RunCommand: ParsableCommand {
         try App.exec(process: process, currentEnv: process.env)
     }
 
-    private func setupNamespaces(namespaces: [ContainerizationOCI.LinuxNamespace]?) throws -> Int32 {
+    private func setupNamespaces(namespaces: [CoreOCI.LinuxNamespace]?) throws -> Int32 {
         var unshareFlags: Int32 = 0
 
         // Map namespace types to their corresponding CLONE flags
-        let nsTypeToFlag: [ContainerizationOCI.LinuxNamespaceType: Int32] = [
+        let nsTypeToFlag: [CoreOCI.LinuxNamespaceType: Int32] = [
             .pid: CLONE_NEWPID,
             .mount: CLONE_NEWNS,
             .uts: CLONE_NEWUTS,
@@ -324,7 +324,7 @@ struct RunCommand: ParsableCommand {
         return unshareFlags
     }
 
-    private func execInNamespace(spec: ContainerizationOCI.Spec) throws {
+    private func execInNamespace(spec: CoreOCI.Spec) throws {
         let syncPipe = FileDescriptor(rawValue: 3)
         let ackPipe = FileDescriptor(rawValue: 4)
 
@@ -348,7 +348,7 @@ struct RunCommand: ParsableCommand {
             if let linux = spec.linux {
                 let cgroupPath = linux.cgroupsPath
                 if !cgroupPath.isEmpty {
-                    let cgroupManager = try Cgroup2Manager.load(group: URL(filePath: cgroupPath))
+                    let cgroupManager = try Cgroup2Manager.load(group: FilePath(cgroupPath))
 
                     if let resources = linux.resources {
                         try cgroupManager.applyResources(resources: resources)
@@ -360,13 +360,13 @@ struct RunCommand: ParsableCommand {
 
             // Send our child's pid before we exit.
             var childPid = processID
-            unsafe try withUnsafeBytes(of: &childPid) { bytes in
+            try withUnsafeBytes(of: &childPid) { bytes in
                 _ = unsafe try syncPipe.write(bytes)
             }
         }
     }
 
-    private func mountRootfs(rootfs: String, mounts: [ContainerizationOCI.Mount]) throws {
+    private func mountRootfs(rootfs: String, mounts: [CoreOCI.Mount]) throws {
         let containerMount = ContainerMount(rootfs: rootfs, mounts: mounts)
         try containerMount.mountToRootfs()
         try containerMount.configureConsole()
@@ -411,7 +411,7 @@ struct RunCommand: ParsableCommand {
         defer { close(file) }
 
         var devNullStat = stat()
-        unsafe try withUnsafeMutablePointer(to: &devNullStat) { pointer in
+        try withUnsafeMutablePointer(to: &devNullStat) { pointer in
             guard unsafe fstat(file, pointer) == 0 else {
                 throw App.Errno(stage: "fstat(/dev/null)")
             }
@@ -419,7 +419,7 @@ struct RunCommand: ParsableCommand {
 
         for fd: Int32 in 0...2 {
             var fdStat = stat()
-            unsafe try withUnsafeMutablePointer(to: &fdStat) { pointer in
+            try withUnsafeMutablePointer(to: &fdStat) { pointer in
                 guard unsafe fstat(fd, pointer) == 0 else {
                     throw App.Errno(stage: "fstat(fd)")
                 }

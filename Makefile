@@ -76,10 +76,24 @@ LIBARCHIVE_UPSTREAM_VERSION := v3.7.7
 LIBARCHIVE_LOCAL_DIR := workdir/libarchive
 
 KATA_BINARY_PACKAGE := https://github.com/kata-containers/kata-containers/releases/download/3.17.0/kata-static-3.17.0-arm64.tar.xz
-CLOUD_HYPERVISOR_URL := https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v52.0/cloud-hypervisor-static-aarch64
+# SHA256 of the tarball above. The release publishes no checksum, so this is the hash of the downloaded asset, which
+# matched an earlier download of it. Bump alongside KATA_BINARY_PACKAGE.
+KATA_SHA256 := 647c7612e6edf789d5e14698c48c99d8bac15ad139ffaa1c8bb7d229f748d181
+# SHA256 of vmlinux.container inside the tarball above. `fetch-default-kernel` checks the kernel in .local/ against it,
+# so a kernel left there by an earlier run is replaced. Bump alongside KATA_BINARY_PACKAGE.
+KATA_KERNEL_SHA256 := 67bac9f416af4cdc9b151e4ba4962d6515e0ad7acc53816761cf964aa6af6ea0
+CLOUD_HYPERVISOR_VERSION := v52.0
+CLOUD_HYPERVISOR_REPO := https://github.com/cloud-hypervisor/cloud-hypervisor.git
+CLOUD_HYPERVISOR_URL := https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$(CLOUD_HYPERVISOR_VERSION)/cloud-hypervisor-static-aarch64
 # SHA256 of the v52.0 aarch64 static binary (verified locally from the
-# upstream release artifact). Bump alongside CLOUD_HYPERVISOR_URL.
+# upstream release artifact). Bump alongside CLOUD_HYPERVISOR_VERSION.
 CLOUD_HYPERVISOR_SHA256 := bf004ddc1a148f47caa87ac49a783b8dbd6bf9bc27abe522ed197df7b982d3b1
+
+# virtiofsd source pin. v1.13.3 is the revision
+# scripts/patches/virtiofsd-skip-cap-drop-with-sandbox-none.patch targets;
+# `make build-virtiofsd` fails loudly if the patch stops applying.
+VIRTIOFSD_VERSION := v1.13.3
+VIRTIOFSD_REPO := https://gitlab.com/virtio-fs/virtiofsd.git
 
 RUNC_VERSION := v1.5.1
 RUNC_ASSET_ARCH := $(if $(filter $(KERNEL_ARCH),arm64),arm64,amd64)
@@ -178,14 +192,47 @@ linux-image:
 linux-build: LIBC ?= musl
 linux-build:
 ifeq ($(LIBC),all)
-	$(call linux_run,make containerization && make -C vminitd LIBC=glibc && make -C vminitd LIBC=musl && make init)
+	$(call linux_run,make containerization && make core core-musl && make -C vminitd LIBC=glibc && make -C vminitd LIBC=musl && make init)
 else
-	$(call linux_run,make containerization && make -C vminitd LIBC=$(LIBC) && make init)
+	$(call linux_run,make containerization && make core core-musl && make -C vminitd LIBC=$(LIBC) && make init)
 endif
 
 .PHONY: linux-test
 linux-test:
-	$(call linux_run,swift test $(SWIFT_CONFIGURATION) --scratch-path $(LINUX_SCRATCH_ROOT)/build-containerization $(linux_test_filter))
+	$(call linux_run,swift test $(SWIFT_CONFIGURATION) --scratch-path $(LINUX_SCRATCH_ROOT)/build-containerization $(linux_test_filter) && make core-test)
+
+.PHONY: fetch-cloud-hypervisor-source
+# Clone cloud-hypervisor at $(CLOUD_HYPERVISOR_VERSION) into
+# .local/cloud-hypervisor. Full history on purpose — `git log -p` and
+# `git blame` on the upstream source are the primary tools for working out
+# why the REST surface behaves the way it does, and they need the history
+# locally to work offline. No-op when a checkout is already there, so an
+# existing clone keeps whatever revision you moved it to.
+fetch-cloud-hypervisor-source:
+ifeq (,$(wildcard .local/cloud-hypervisor/Cargo.toml))
+	@mkdir -p .local
+	@if [ -e .local/cloud-hypervisor ]; then \
+		echo "ERROR: .local/cloud-hypervisor exists but has no Cargo.toml (interrupted clone?)." >&2; \
+		echo "  inspect it, then 'rm -rf .local/cloud-hypervisor' and re-run" >&2; \
+		exit 1; \
+	fi
+	git clone --branch $(CLOUD_HYPERVISOR_VERSION) $(CLOUD_HYPERVISOR_REPO) .local/cloud-hypervisor
+endif
+
+.PHONY: fetch-virtiofsd
+# Clone virtiofsd at $(VIRTIOFSD_VERSION) into .local/virtiofsd. Same
+# full-history rationale as fetch-cloud-hypervisor-source, and likewise a
+# no-op when the checkout already exists.
+fetch-virtiofsd:
+ifeq (,$(wildcard .local/virtiofsd/Cargo.toml))
+	@mkdir -p .local
+	@if [ -e .local/virtiofsd ]; then \
+		echo "ERROR: .local/virtiofsd exists but has no Cargo.toml (interrupted clone?)." >&2; \
+		echo "  inspect it, then 'rm -rf .local/virtiofsd' and re-run" >&2; \
+		exit 1; \
+	fi
+	git clone --branch $(VIRTIOFSD_VERSION) $(VIRTIOFSD_REPO) .local/virtiofsd
+endif
 
 .PHONY: build-cloud-hypervisor
 # Build cloud-hypervisor from the patched source at .local/cloud-hypervisor and
@@ -195,18 +242,10 @@ linux-test:
 # time. Forces HOME=/root since the container inherits the host HOME otherwise,
 # which breaks rustup's $HOME/.cargo path.
 #
-# Prerequisite: clone cloud-hypervisor into .local/cloud-hypervisor (any
-# revision compatible with the v52.0 REST surface this repo targets). There
-# is no fetch target — pin the revision deliberately. Example:
-#   git clone -b v52.0 https://github.com/cloud-hypervisor/cloud-hypervisor \
-#       .local/cloud-hypervisor
-build-cloud-hypervisor:
-ifeq (,$(wildcard .local/cloud-hypervisor/Cargo.toml))
-	@echo "missing .local/cloud-hypervisor source checkout." >&2
-	@echo "clone the cloud-hypervisor repo into .local/cloud-hypervisor before running this target, e.g.:" >&2
-	@echo "  git clone -b v52.0 https://github.com/cloud-hypervisor/cloud-hypervisor .local/cloud-hypervisor" >&2
-	@exit 1
-endif
+# Clones the source via fetch-cloud-hypervisor-source when .local/cloud-hypervisor
+# is absent. To build a different revision, check one out there yourself — the
+# fetch leaves an existing clone alone.
+build-cloud-hypervisor: fetch-cloud-hypervisor-source
 	$(call linux_run,export HOME=/root && if ! command -v curl >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential pkg-config libssl-dev; fi && if [ ! -x /root/.cargo/bin/cargo ]; then curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal; fi && . /root/.cargo/env && cd .local/cloud-hypervisor && cargo build --release --bin cloud-hypervisor && cp target/release/cloud-hypervisor /workspace/bin/cloud-hypervisor && chmod +x /workspace/bin/cloud-hypervisor)
 
 .PHONY: build-virtiofsd
@@ -215,10 +254,9 @@ endif
 # binary is aarch64-linux-gnu and matches the cloud-hypervisor binary
 # built by `make build-cloud-hypervisor`.
 #
-# Prerequisite: clone virtiofsd into .local/virtiofsd (any revision the
-# scripts/patches/virtiofsd-skip-cap-drop-with-sandbox-none.patch applies
-# cleanly to). There is no fetch target — pin the revision deliberately:
-#   git clone https://gitlab.com/virtio-fs/virtiofsd .local/virtiofsd
+# Clones the source via fetch-virtiofsd when .local/virtiofsd is absent, at
+# the revision the patch below targets. To build a different revision, check
+# one out there yourself — the fetch leaves an existing clone alone.
 #
 # virtiofsd has two hard build deps that aren't in the base dev image:
 #   * libcap-ng-dev — capng crate is unconditional in [dependencies].
@@ -237,13 +275,7 @@ endif
 # (not `command -v curl`) so this target works correctly even after
 # `build-cloud-hypervisor` has already installed curl in the same dev
 # container.
-build-virtiofsd:
-ifeq (,$(wildcard .local/virtiofsd/Cargo.toml))
-	@echo "missing .local/virtiofsd source checkout." >&2
-	@echo "clone the virtiofsd repo into .local/virtiofsd before running this target, e.g.:" >&2
-	@echo "  git clone https://gitlab.com/virtio-fs/virtiofsd .local/virtiofsd" >&2
-	@exit 1
-endif
+build-virtiofsd: fetch-virtiofsd
 	$(call linux_run,export HOME=/root && \
 		if ! pkg-config --exists libcap-ng libseccomp 2>/dev/null; then \
 			apt-get update && apt-get install -y --no-install-recommends \
@@ -305,13 +337,13 @@ endif
 # layers are cached, so the no-change path is a few seconds of overhead.
 #
 # Prereqs:
-#   * .local/cloud-hypervisor and .local/virtiofsd source checkouts
-#     (see build-cloud-hypervisor / build-virtiofsd for clone URLs).
+#   * .local/cloud-hypervisor and .local/virtiofsd source checkouts, cloned
+#     by fetch-cloud-hypervisor-source / fetch-virtiofsd if not already there.
 #   * kernel/vmlinuz-x86_64 (preferred) or kernel/vmlinux-x86_64 present.
 #     Build via `make -C kernel TARGET_ARCH=x86_64` (or `make -C kernel x86_64`).
 #     The script fails hard if neither is present.
 .PHONY: dist-x86_64
-dist-x86_64: linux-image
+dist-x86_64: linux-image fetch-cloud-hypervisor-source fetch-virtiofsd
 	$(call linux_run,./scripts/build-dist-x86_64.sh)
 endif
 
@@ -394,6 +426,36 @@ vminitd:
 	@$(VMINITD_BUILD_CMD)
 endif
 
+CORE_MAKE = "$(MAKE)" -C ContainerizationCore BUILD_CONFIGURATION=$(BUILD_CONFIGURATION) WARNINGS_AS_ERRORS=$(WARNINGS_AS_ERRORS)
+
+.PHONY: core
+core:
+	@$(CORE_MAKE)
+
+.PHONY: core-test
+core-test:
+	@$(CORE_MAKE) test
+
+.PHONY: core-musl
+core-musl:
+	@$(CORE_MAKE) musl
+
+# Runs the dependency allowlist check on ContainerizationCore, then on the
+# fixtures under scripts/testdata/core-deps: pass must pass, fail-* must fail.
+.PHONY: core-check-deps
+core-check-deps:
+	@./scripts/check-core-deps.sh ContainerizationCore
+	@if ! ./scripts/check-core-deps.sh scripts/testdata/core-deps/pass > /dev/null; then \
+		echo "check-core-deps.sh rejected scripts/testdata/core-deps/pass"; \
+		exit 1; \
+	fi
+	@for fixture in scripts/testdata/core-deps/fail-*; do \
+		if ./scripts/check-core-deps.sh "$$fixture" > /dev/null 2>&1; then \
+			echo "check-core-deps.sh accepted $$fixture"; \
+			exit 1; \
+		fi; \
+	done
+
 .PHONY: update-libarchive-source
 update-libarchive-source:
 	@echo Updating the libarchive source files...
@@ -447,16 +509,36 @@ integration:
 .PHONY: fetch-default-kernel
 fetch-default-kernel:
 	@mkdir -p .local/ bin/
-ifeq (,$(wildcard .local/kata.tar.gz))
-	@curl -SsL -o .local/kata.tar.gz ${KATA_BINARY_PACKAGE}
-endif
-ifeq (,$(wildcard .local/vmlinux-$(KERNEL_ARCH)))
-	@tar -zxf .local/kata.tar.gz -C .local/ --strip-components=1
-	@cp -L .local/opt/kata/share/kata-containers/vmlinux.container .local/vmlinux-$(KERNEL_ARCH)
-endif
-ifeq (,$(wildcard bin/vmlinux-$(KERNEL_ARCH)))
-	@cp .local/vmlinux-$(KERNEL_ARCH) bin/vmlinux-$(KERNEL_ARCH)
-endif
+	@# Check the tarball every time, so a copy left by an earlier run is never trusted. Download it to a .tmp path and
+	@# only move it into place after the checksum passes, since the checks below are presence-only.
+	@if [ -f .local/kata.tar.gz ] && [ "$$(shasum -a 256 .local/kata.tar.gz | awk '{print $$1}')" = "$(KATA_SHA256)" ]; then \
+		true; \
+	else \
+		curl -fSsL -o .local/kata.tar.gz.tmp $(KATA_BINARY_PACKAGE) || { rm -f .local/kata.tar.gz.tmp; exit 1; }; \
+		actual=$$(shasum -a 256 .local/kata.tar.gz.tmp | awk '{print $$1}'); \
+		if [ "$$actual" != "$(KATA_SHA256)" ]; then \
+			echo "ERROR: kata tarball checksum mismatch" >&2; \
+			echo "  expected: $(KATA_SHA256)" >&2; \
+			echo "  actual:   $$actual" >&2; \
+			rm -f .local/kata.tar.gz.tmp; \
+			exit 1; \
+		fi; \
+		mv .local/kata.tar.gz.tmp .local/kata.tar.gz; \
+	fi
+	@if [ ! -f .local/vmlinux-$(KERNEL_ARCH) ] || [ "$$(shasum -a 256 .local/vmlinux-$(KERNEL_ARCH) | awk '{print $$1}')" != "$(KATA_KERNEL_SHA256)" ]; then \
+		tar -zxf .local/kata.tar.gz -C .local/ --strip-components=1; \
+		cp -L .local/opt/kata/share/kata-containers/vmlinux.container .local/vmlinux-$(KERNEL_ARCH); \
+		actual=$$(shasum -a 256 .local/vmlinux-$(KERNEL_ARCH) | awk '{print $$1}'); \
+		if [ "$$actual" != "$(KATA_KERNEL_SHA256)" ]; then \
+			echo "ERROR: kata kernel checksum mismatch" >&2; \
+			echo "  expected: $(KATA_KERNEL_SHA256)" >&2; \
+			echo "  actual:   $$actual" >&2; \
+			exit 1; \
+		fi; \
+	fi
+	@if [ ! -f bin/vmlinux-$(KERNEL_ARCH) ]; then \
+		cp .local/vmlinux-$(KERNEL_ARCH) bin/vmlinux-$(KERNEL_ARCH); \
+	fi
 
 .PHONY: fetch-cloud-hypervisor
 fetch-cloud-hypervisor:
@@ -491,7 +573,7 @@ fetch-runc:
 	@mv $(RUNC_BIN).tmp $(RUNC_BIN)
 
 .PHONY: check
-check: swift-fmt-check check-licenses
+check: swift-fmt-check check-licenses core-check-deps
 
 .PHONY: fmt
 fmt: swift-fmt update-licenses
@@ -561,3 +643,4 @@ clean: cleanlinux
 	@rm -rf $(COV_REPORT_DIR)
 	@$(SWIFT) package clean
 	@"$(MAKE)" -C vminitd clean
+	@"$(MAKE)" -C ContainerizationCore clean

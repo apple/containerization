@@ -19,6 +19,7 @@
 import ContainerizationError
 import ContainerizationOCI
 import ContainerizationOS
+import CoreProcess
 import Foundation
 import Logging
 import Synchronization
@@ -56,7 +57,7 @@ final class RuncExecProcess: ContainerProcess, Sendable {
     let id: String
 
     /// Stand-in status for an exit that was reaped and then dropped, used when
-    /// `ProcessSupervisor` reports `.lost`. 255, as containerd reports for an
+    /// `ProcessReaper` reports `.lost`. 255, as containerd reports for an
     /// unknowable exit, rather than something in 128+signal territory.
     private static let lostExitStatus: Int32 = 255
 
@@ -183,12 +184,12 @@ final class RuncExecProcess: ContainerProcess, Sendable {
             ])
 
         // `runc exec --detach` returns with the process already running, so it
-        // may have been reaped before the pid was published. `ProcessSupervisor`
+        // may have been reaped before the pid was published. `ProcessReaper`
         // parks such a status; `.lost` means even the parked copy expired and
         // nothing else can ever deliver this exit. Both cases deregister us, so
         // from here on the exit is ours to deliver.
         var claimed: Int32? = nil
-        switch ProcessSupervisor.default.claimExit(pid: pid, claimant: self) {
+        switch ProcessReaper.default.claimExit(pid: pid, claimant: self) {
         case .claimed(let status):
             claimed = status
         case .lost:
@@ -255,7 +256,7 @@ final class RuncExecProcess: ContainerProcess, Sendable {
             }
 
             // Nothing else is guaranteed to close: `setExit` may never run,
-            // since `ProcessSupervisor.start` deregisters us on the way out of
+            // since `ProcessReaper.start` deregisters us on the way out of
             // this throw. Safe unconditionally -- both `RuncProcess.IO`
             // implementations nil their fields under their own mutex.
             self.closeIO()
