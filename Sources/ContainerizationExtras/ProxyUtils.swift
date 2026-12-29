@@ -23,12 +23,13 @@ public enum ProxyUtils {
     /// Malformed http_proxy or https_proxy URLs are ignored.
     /// Uses Go-style handling rules:
     ///   - Uppercase environment variables take priority over lowercase counterparts.
-    ///   - Leading dot on no_proxy component implies prefix matching.
+    ///   - A no_proxy domain matches the domain itself and its subdomains.
+    ///   - A no_proxy domain with a leading dot matches subdomains only.
     ///
     /// - Parameters:
     ///   - scheme: The request scheme.
     ///   - host: The request hostname.
-    ///   - env: Environment variables to check, dafaulting to the process environment.
+    ///   - env: Environment variables to check, defaulting to the process environment.
     ///
     /// - Returns: The proxy URL to use, or `nil` for transparent connection.
     public static func proxyFromEnvironment(
@@ -71,6 +72,7 @@ public enum ProxyUtils {
                 if host.hasSuffix(suffix) { return true }
             }
             if entry.hasPrefix(".") && host.hasSuffix(entry) { return true }
+            if host.hasSuffix(".\(entry)") { return true }
         }
         return false
     }
