@@ -94,7 +94,7 @@ public class Reference: CustomStringConvertible {
         return domainAndPort
     }()
 
-    static let pathPattern = "(?<path>(?:[a-z0-9]+(?:[._]|__|-|/)?)*[a-z0-9]+)"
+    static let pathPattern = "(?<path>(?:[a-z0-9]+(?:[._]|__|-+|/)?)*[a-z0-9]+)"
     /// A content digest, e.g. `sha256:<64 lowercase or uppercase hex characters>`.
     static let digestPattern = "sha256:[0-9a-fA-F]{64}"
     static let tagPattern = "(?::(?<tag>[\\w][\\w.-]{0,127}))?(?:@(?<digest>\(digestPattern)))?"
