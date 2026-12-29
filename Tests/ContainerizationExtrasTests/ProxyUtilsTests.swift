@@ -110,6 +110,17 @@ struct ProxyUtilsTests {
         #expect(proxyBar == nil)
     }
 
+    @Test("NO_PROXY domain matches subdomains")
+    func testNoProxySubdomains() {
+        let env = [
+            "HTTPS_PROXY": "http://proxy.local:8080",
+            "NO_PROXY": "example.com",
+        ]
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "https", host: "example.com", env: env) == nil)
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "https", host: "registry.example.com", env: env) == nil)
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "https", host: "notexample.com", env: env) != nil)
+    }
+
     @Test("NO_PROXY with wildcard")
     func testComplexNoProxy() {
         let env = [
