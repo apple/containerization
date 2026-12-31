@@ -65,7 +65,7 @@ extension Application {
                     case "amd64":
                         platform = .linuxAmd
                     default:
-                        fatalError("unsupported platform \(parts[1])")
+                        throw "unsupported platform \(parts[1])"
                     }
                     binaries.append(
                         .init(
