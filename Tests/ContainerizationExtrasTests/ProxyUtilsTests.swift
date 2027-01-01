@@ -119,4 +119,83 @@ struct ProxyUtilsTests {
         let proxy = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "foo.bar.com", env: env)
         #expect(proxy == nil)
     }
+
+    // MARK: - Subdomain matching tests (following Go/curl behavior)
+
+    @Test("NO_PROXY matches domain and subdomains without leading dot")
+    func testNoProxyDomainAndSubdomains() {
+        let env = [
+            "HTTP_PROXY": "http://proxy.example.com",
+            "NO_PROXY": "example.com",
+        ]
+        let proxy1 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "example.com", env: env)
+        let proxy2 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "registry.example.com", env: env)
+        let proxy3 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "api.registry.example.com", env: env)
+
+        #expect(proxy1 == nil, "Domain itself should be bypassed")
+        #expect(proxy2 == nil, "Subdomain should be bypassed")
+        #expect(proxy3 == nil, "Nested subdomain should be bypassed")
+    }
+
+    @Test("NO_PROXY with leading dot matches subdomains only")
+    func testNoProxyLeadingDotSubdomainsOnly() {
+        let env = [
+            "HTTP_PROXY": "http://proxy.example.com",
+            "NO_PROXY": ".example.com",
+        ]
+        let proxy1 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "example.com", env: env)
+        let proxy2 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "registry.example.com", env: env)
+        let proxy3 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "api.registry.example.com", env: env)
+
+        #expect(proxy1 != nil, "Domain itself should NOT be bypassed with leading dot")
+        #expect(proxy2 == nil, "Subdomain should be bypassed")
+        #expect(proxy3 == nil, "Nested subdomain should be bypassed")
+    }
+
+    @Test("NO_PROXY with star prefix matches subdomains only")
+    func testNoProxyStarPrefixSubdomainsOnly() {
+        let env = [
+            "HTTP_PROXY": "http://proxy.example.com",
+            "NO_PROXY": "*.example.com",
+        ]
+        let proxy1 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "example.com", env: env)
+        let proxy2 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "registry.example.com", env: env)
+        let proxy3 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "api.registry.example.com", env: env)
+
+        #expect(proxy1 != nil, "Domain itself should NOT be bypassed with *.")
+        #expect(proxy2 == nil, "Subdomain should be bypassed")
+        #expect(proxy3 == nil, "Nested subdomain should be bypassed")
+    }
+
+    @Test("NO_PROXY with multiple entries")
+    func testNoProxyMultipleEntries() {
+        let env = [
+            "HTTP_PROXY": "http://proxy.example.com",
+            "NO_PROXY": "foo.com,.bar.com,*.baz.com",
+        ]
+        // foo.com matches domain and subdomains
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "http", host: "foo.com", env: env) == nil)
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "http", host: "api.foo.com", env: env) == nil)
+
+        // .bar.com matches subdomains only
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "http", host: "bar.com", env: env) != nil)
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "http", host: "api.bar.com", env: env) == nil)
+
+        // *.baz.com matches subdomains only
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "http", host: "baz.com", env: env) != nil)
+        #expect(ProxyUtils.proxyFromEnvironment(scheme: "http", host: "api.baz.com", env: env) == nil)
+    }
+
+    @Test("NO_PROXY exact hostname match still works")
+    func testNoProxyExactMatch() {
+        let env = [
+            "HTTP_PROXY": "http://proxy.example.com",
+            "NO_PROXY": "exact.host.com",
+        ]
+        let proxy1 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "exact.host.com", env: env)
+        let proxy2 = ProxyUtils.proxyFromEnvironment(scheme: "http", host: "other.exact.host.com", env: env)
+
+        #expect(proxy1 == nil, "Exact match should be bypassed")
+        #expect(proxy2 == nil, "Subdomain of exact match should be bypassed")
+    }
 }
