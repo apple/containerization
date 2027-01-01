@@ -60,17 +60,36 @@ public enum ProxyUtils {
 
     /// Check if a host should bypass proxy according to NO_PROXY.
     /// - Example: NO_PROXY=".example.com,localhost,127.0.0.1"
+    ///
+    /// Matching rules (following Go and curl behavior):
+    /// - An entry without a leading dot matches the domain itself and its subdomains.
+    /// - An entry with a leading dot (e.g., ".example.com") matches subdomains only.
+    /// - An entry with "*." prefix (e.g., "*.example.com") matches subdomains only.
+    /// - The entry "*" matches all hosts.
     private static func shouldBypassProxy(host: String, noProxy: String) -> Bool {
         let entries = noProxy.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         for entry in entries {
             if entry.isEmpty { continue }
             if entry == "*" { return true }
+
+            // Exact match
             if host == entry { return true }
+
+            // Check if host is a subdomain of the entry
+            let isSubdomain: Bool
             if entry.hasPrefix("*.") {
+                // *.example.com → match subdomains only
                 let suffix = String(entry.dropFirst())
-                if host.hasSuffix(suffix) { return true }
+                isSubdomain = host.hasSuffix(suffix) && host != String(suffix.dropFirst())
+            } else if entry.hasPrefix(".") {
+                // .example.com → match subdomains only
+                isSubdomain = host.hasSuffix(entry) && host != String(entry.dropFirst())
+            } else {
+                // example.com → match domain itself and subdomains
+                isSubdomain = host.hasSuffix("." + entry)
             }
-            if entry.hasPrefix(".") && host.hasSuffix(entry) { return true }
+
+            if isSubdomain { return true }
         }
         return false
     }
