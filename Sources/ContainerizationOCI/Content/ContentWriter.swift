@@ -1,5 +1,5 @@
 //===----------------------------------------------------------------------===//
-// Copyright © 2025-2026 Apple Inc. and the Containerization project authors.
+// Copyright © 2025-2027 Apple Inc. and the Containerization project authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -47,7 +47,7 @@ public class ContentWriter {
     public func write(_ data: Data) throws -> (size: Int64, digest: SHA256.Digest) {
         let digest = SHA256.hash(data: data)
         let destination = base.appendingPathComponent(digest.encoded)
-        try data.write(to: destination)
+        try data.write(to: destination, options: .atomic)
         return (Int64(data.count), digest)
     }
 
