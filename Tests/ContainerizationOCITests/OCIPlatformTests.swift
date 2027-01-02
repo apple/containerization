@@ -151,4 +151,29 @@ struct OCIPlatformTests {
         let amd64 = Platform(arch: "amd64", os: "linux")
         #expect(amd64.description == "linux/amd64")
     }
+
+    @Test func parseOCIPlatformVariants() throws {
+        let amd64v2 = try Platform(from: "linux/amd64/v2")
+        #expect(amd64v2.architecture == "amd64")
+        #expect(amd64v2.variant == "v2")
+        #expect(amd64v2.description == "linux/amd64/v2")
+
+        let amd64v1 = try Platform(from: "linux/amd64/v1")
+        let amd64 = try Platform(from: "linux/amd64")
+        #expect(amd64v1 == amd64)
+        #expect(amd64v1.description == "linux/amd64")
+
+        let arm64v81 = try Platform(from: "linux/arm64/v8.1")
+        #expect(arm64v81.variant == "v8.1")
+
+        let arm64v90 = try Platform(from: "linux/arm64/v9.0")
+        #expect(arm64v90.variant == "v9")
+        #expect(arm64v90.description == "linux/arm64/v9")
+
+        let ppc = try Platform(from: "linux/ppc64le/power9")
+        #expect(ppc.variant == "power9")
+
+        let riscv = try Platform(from: "linux/riscv64/rva20u64")
+        #expect(riscv.variant == "rva20u64")
+    }
 }

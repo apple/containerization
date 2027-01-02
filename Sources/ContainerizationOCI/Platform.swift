@@ -65,7 +65,48 @@ public struct Platform: Sendable, Equatable {
     /// Whether `variant` is the canonical default for `architecture` and can be omitted
     /// from the rendered description without losing information.
     private static func isRedundantVariant(_ variant: String, for architecture: String) -> Bool {
-        architecture == "arm64" && variant == "v8"
+        canonicalVariant(variant, for: architecture) == nil
+            || (architecture == "arm64" && canonicalVariant(variant, for: architecture) == "v8")
+    }
+
+    /// Maps default and synonymous variants onto the form used by `==`, `hash`, and `description`.
+    static func canonicalVariant(_ variant: String?, for architecture: String) -> String? {
+        switch architecture {
+        case "amd64":
+            return (variant == nil || variant == "v1") ? nil : variant
+        case "arm64":
+            if variant == nil || variant == "v8" || variant == "v8.0" || variant == "8" {
+                return "v8"
+            }
+            if variant == "v9.0" {
+                return "v9"
+            }
+            return variant
+        default:
+            return variant
+        }
+    }
+
+    private static func isArm64V8Minor(_ variant: String) -> Bool {
+        guard variant.hasPrefix("v8.") else { return false }
+        let minor = variant.dropFirst(3)
+        return minor.count == 1 && minor.first?.isNumber == true
+    }
+
+    private static func isArm64V9(_ variant: String) -> Bool {
+        if variant == "v9" { return true }
+        guard variant.hasPrefix("v9.") else { return false }
+        let minor = variant.dropFirst(3)
+        return minor.count == 1 && minor.first?.isNumber == true
+    }
+
+    private static func isPpc64lePower(_ variant: String) -> Bool {
+        guard variant.hasPrefix("power"), let value = Int(variant.dropFirst(5)) else { return false }
+        return value >= 8
+    }
+
+    private static func isRiscv64Variant(_ variant: String) -> Bool {
+        variant == "rva20u64" || variant.hasPrefix("rva")
     }
 
     /// The CPU architecture, for example, `amd64` or `arm64`.
@@ -177,20 +218,40 @@ public struct Platform: Sendable, Equatable {
                     throw ContainerizationError(.invalidArgument, message: "invalid variant \(archVariant)")
                 }
             case "aarch64", "arm64":
-                switch archVariant {
-                case "v8", "8":
+                let value = archVariant.description
+                if value == "v8" || value == "8" || value == "v8.0" {
                     variant = "v8"
-                default:
+                } else if isArm64V8Minor(value) {
+                    variant = value
+                } else if value == "v9.0" {
+                    variant = "v9"
+                } else if isArm64V9(value) {
+                    variant = value
+                } else {
                     throw ContainerizationError(.invalidArgument, message: "invalid variant \(archVariant)")
                 }
             case "x86_64", "x86-64", "amd64":
                 switch archVariant {
                 case "v1":
                     variant = nil
+                case "v2", "v3", "v4":
+                    variant = archVariant.description
                 default:
                     throw ContainerizationError(.invalidArgument, message: "invalid variant \(archVariant)")
                 }
-            case "i386", "386", "ppc64le", "riscv64":
+            case "ppc64le":
+                if isPpc64lePower(archVariant.description) {
+                    variant = archVariant.description
+                } else {
+                    throw ContainerizationError(.invalidArgument, message: "invalid variant \(archVariant)")
+                }
+            case "riscv64":
+                if isRiscv64Variant(archVariant.description) {
+                    variant = archVariant.description
+                } else {
+                    throw ContainerizationError(.invalidArgument, message: "invalid variant \(archVariant)")
+                }
+            case "i386", "386":
                 throw ContainerizationError(.invalidArgument, message: "invalid variant \(archVariant)")
             default:
                 throw ContainerizationError(.invalidArgument, message: "invalid variant \(archVariant)")
@@ -273,22 +334,14 @@ extension Platform: Hashable {
         //  If the platform struct was created by setting the fields directly and not using (from: String)
         //  then, there is a possibility that for arm64 architecture, the variant may be set to nil
         //  In that case, the variant should be assumed to v8
-        if lhs.architecture == "arm64" {
-            return (lhs.variant ?? "v8") == (rhs.variant ?? "v8")
-        }
-
-        return lhs.variant == rhs.variant
+        return Self.canonicalVariant(lhs.variant, for: lhs.architecture)
+            == Self.canonicalVariant(rhs.variant, for: rhs.architecture)
     }
 
     public func hash(into hasher: inout Swift.Hasher) {
         hasher.combine(os)
         hasher.combine(architecture)
-        // arm64 with no variant is equivalent to arm64/v8 per the == implementation
-        if architecture == "arm64" {
-            hasher.combine(variant ?? "v8")
-        } else {
-            hasher.combine(variant)
-        }
+        hasher.combine(Self.canonicalVariant(variant, for: architecture))
     }
 }
 
