@@ -1,5 +1,5 @@
 //===----------------------------------------------------------------------===//
-// Copyright © 2025-2026 Apple Inc. and the Containerization project authors.
+// Copyright © 2025-2027 Apple Inc. and the Containerization project authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -198,7 +198,8 @@ extension ImageStore {
 
         private func fetch(_ descriptor: Descriptor) async throws {
             let encoded = try descriptor.digest.validatedDigestEncoding()
-            if self.reusesStoredContent, try await self.contentStore.copy(digest: descriptor.digest, to: ingestDir.appendingPathComponent(encoded)) {
+            let destination = ingestDir.appendingPathComponent(encoded)
+            if (try? LocalContent(path: destination)) != nil {
                 await progress?([
                     // Count the size of the blob
                     .addSize(descriptor.size),
@@ -206,6 +207,21 @@ extension ImageStore {
                     .addItems(1),
                 ])
                 return
+            }
+
+            if self.reusesStoredContent {
+                let tempFile = ingestDir.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: tempFile) }
+                if try await self.contentStore.copy(digest: descriptor.digest, to: tempFile) {
+                    try self.moveIntoIngest(from: tempFile, to: destination)
+                    await progress?([
+                        // Count the size of the blob
+                        .addSize(descriptor.size),
+                        // Count the number of blobs
+                        .addItems(1),
+                    ])
+                    return
+                }
             }
 
             if descriptor.size > 1.mib() {
@@ -219,22 +235,26 @@ extension ImageStore {
             ])
         }
 
+        private func moveIntoIngest(from tempFile: URL, to destination: URL) throws {
+            do {
+                try FileManager.default.moveItem(at: tempFile, to: destination)
+            } catch let err as NSError where err.domain == NSCocoaErrorDomain && err.code == NSFileWriteFileExistsError {
+                guard (try? LocalContent(path: destination)) != nil else {
+                    throw err
+                }
+            }
+        }
+
         private func fetchBlob(_ descriptor: Descriptor) async throws {
             let id = UUID().uuidString
             let fm = FileManager.default
             let tempFile = ingestDir.appendingPathComponent(id)
+            defer { try? fm.removeItem(at: tempFile) }
             let (_, digest) = try await client.fetchBlob(name: name, descriptor: descriptor, into: tempFile, progress: progress)
             guard digest.digestString == descriptor.digest else {
                 throw ContainerizationError(.internalError, message: "digest mismatch")
             }
-            do {
-                try fm.moveItem(at: tempFile, to: ingestDir.appendingPathComponent(digest.encoded))
-            } catch let err as NSError {
-                guard err.code == NSFileWriteFileExistsError else {
-                    throw err
-                }
-                try fm.removeItem(at: tempFile)
-            }
+            try self.moveIntoIngest(from: tempFile, to: ingestDir.appendingPathComponent(digest.encoded))
         }
 
         @discardableResult
